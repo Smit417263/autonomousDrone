@@ -1,0 +1,63 @@
+# ─── Build artifacts ─────────────────────────────────────────────────────────
+build/
+cmake-build-*/
+out/
+
+# ─── CMake generated files ───────────────────────────────────────────────────
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+CTestTestfile.cmake
+Testing/
+install_manifest.txt
+compile_commands.json
+CPackConfig.cmake
+CPackSourceConfig.cmake
+
+# ─── Compiled objects and binaries ───────────────────────────────────────────
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+
+# ─── Precompiled headers ────────────────────────────────────────────────────
+*.gch
+*.pch
+
+# ─── IDE / editor files ─────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.cproject
+.settings/
+*.sublime-project
+*.sublime-workspace
+*.code-workspace
+
+# ─── OS files ────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ─── Debug ───────────────────────────────────────────────────────────────────
+*.dSYM/
+*.dmp
+core
+core.*
+
+# ─── Package managers ───────────────────────────────────────────────────────
+vcpkg_installed/
+_deps/
+conan/
+conanbuildinfo.*
+conaninfo.txt

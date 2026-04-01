@@ -1,0 +1,110 @@
+/// @file drone.cpp
+/// @brief Implementation of the Drone class and its supporting types.
+
+#include "drone.h"
+#include "drone_config.h"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace drone {
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Vec3 helpers
+// ═══════════════════════════════════════════════════════════════════════════
+
+Vec3 Vec3::operator+(const Vec3& rhs) const { return {x + rhs.x, y + rhs.y, z + rhs.z}; }
+Vec3 Vec3::operator-(const Vec3& rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
+Vec3 Vec3::operator*(double s)        const { return {x * s, y * s, z * s}; }
+
+Vec3& Vec3::operator+=(const Vec3& rhs) { x += rhs.x; y += rhs.y; z += rhs.z; return *this; }
+Vec3& Vec3::operator-=(const Vec3& rhs) { x -= rhs.x; y -= rhs.y; z -= rhs.z; return *this; }
+
+double Vec3::magnitude() const {
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+Vec3 Vec3::normalised() const {
+    const double mag = magnitude();
+    if (mag < 1e-9) {
+        return {0.0, 0.0, 0.0};   // Avoid division by zero.
+    }
+    return {x / mag, y / mag, z / mag};
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  DroneState to string
+// ═══════════════════════════════════════════════════════════════════════════
+
+std::string to_string(DroneState state) {
+    switch (state) {
+        case DroneState::kDisarmed:   return "Disarmed";
+        case DroneState::kArmed:      return "Armed";
+        case DroneState::kTakingOff:  return "Taking Off";
+        case DroneState::kHovering:   return "Hovering";
+        case DroneState::kNavigating: return "Navigating";
+        case DroneState::kLanding:    return "Landing";
+        case DroneState::kEmergency:  return "Emergency";
+    }
+    return "Unknown";
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Drone
+// ═══════════════════════════════════════════════════════════════════════════
+
+Drone::Drone(Vec3 start_position)
+    : position_{start_position}
+    , velocity_{0, 0, 0}
+    , orientation_{0, 0, 0}
+    , battery_pct_{100.0}
+    , state_{DroneState::kDisarmed}
+{}
+
+// ── Mutators ────────────────────────────────────────────────────────────────
+
+void Drone::set_velocity(const Vec3& v)    { velocity_    = v; }
+void Drone::set_orientation(const Vec3& o) { orientation_ = o; }
+void Drone::set_state(DroneState s)        { state_       = s; }
+
+void Drone::adjust_battery(double delta_pct) {
+    battery_pct_ += delta_pct;
+    if (battery_pct_ > 100.0) battery_pct_ = 100.0;
+    if (battery_pct_ < 0.0)   battery_pct_ = 0.0;
+}
+
+// ── Kinematic update ────────────────────────────────────────────────────────
+
+void Drone::update(double dt) {
+    // Integrate position from velocity.
+    position_ += velocity_ * dt;
+
+    // Simple battery drain model: drain is proportional to thrust (speed).
+    // At full speed the drone drains ~1 % per second; at hover ~0.2 %/s.
+    const double speed   = velocity_.magnitude();
+    const double drain   = (0.08 + 0.02 * speed) * dt;  // % per tick
+    adjust_battery(-drain);
+}
+
+// ── Arming / disarming ──────────────────────────────────────────────────────
+
+bool Drone::arm() {
+    if (state_ != DroneState::kDisarmed) {
+        return false;   // Already armed or in-flight.
+    }
+    if (battery_pct_ < config::kCriticalBatteryThresholdPct) {
+        return false;   // Refuse to arm on a nearly-dead battery.
+    }
+    state_ = DroneState::kArmed;
+    return true;
+}
+
+void Drone::disarm() {
+    // Only allow disarming when on the ground (velocity ≈ 0, altitude ≈ 0).
+    if (std::abs(position_.z) < 0.5 && velocity_.magnitude() < 0.1) {
+        state_ = DroneState::kDisarmed;
+        velocity_ = {0, 0, 0};
+    }
+}
+
+} // namespace drone
