@@ -9,6 +9,7 @@
 /// Drone object.
 
 #include "drone.h"
+#include "obstacle.h"
 #include "sensor.h"
 
 namespace control {
@@ -78,6 +79,13 @@ public:
     /// Trigger emergency landing / motor cut.
     void emergency_stop();
 
+    /// Set obstacles for avoidance. The controller will blend repulsive
+    /// velocities into its output when the drone enters a detection zone.
+    void set_obstacles(const std::vector<obstacle::Obstacle>& obstacles);
+
+    /// Get the current obstacle list (for rendering / queries).
+    [[nodiscard]] const std::vector<obstacle::Obstacle>& obstacles() const { return obstacles_; }
+
     // ── Control loop tick ───────────────────────────────────────────────
 
     /// Must be called every control cycle.  Reads sensors, runs PID loops,
@@ -98,6 +106,8 @@ private:
 
     drone::Vec3 target_;
     bool        has_target_ = false;
+
+    std::vector<obstacle::Obstacle> obstacles_;
 
     // Three independent PID loops.
     PidController altitude_pid_;

@@ -77,6 +77,7 @@ target_compile_options(drone_core PRIVATE ${DRONE_WARNINGS})
 add_executable(autonomous_drone
     src/main.cpp
     src/visualizer.cpp
+    src/fpv_renderer.cpp
 )
 target_link_libraries(autonomous_drone PRIVATE drone_core imgui_lib)
 target_compile_definitions(autonomous_drone PRIVATE GL_SILENCE_DEPRECATION)
@@ -101,6 +102,16 @@ add_executable(test_pid tests/test_pid.cpp)
 target_link_libraries(test_pid PRIVATE drone_core)
 target_compile_options(test_pid PRIVATE ${DRONE_WARNINGS})
 add_test(NAME PIDTests COMMAND test_pid)
+
+add_executable(test_navigation_bug tests/test_navigation_bug.cpp)
+target_link_libraries(test_navigation_bug PRIVATE drone_core)
+target_compile_options(test_navigation_bug PRIVATE ${DRONE_WARNINGS})
+add_test(NAME NavigationBug COMMAND test_navigation_bug)
+
+add_executable(test_pid_windup tests/test_pid_windup.cpp)
+target_link_libraries(test_pid_windup PRIVATE drone_core)
+target_compile_options(test_pid_windup PRIVATE ${DRONE_WARNINGS})
+add_test(NAME PIDWindup COMMAND test_pid_windup)
 
 # ─── Install rules ────────────────────────────────────────────────────────────
 install(TARGETS autonomous_drone DESTINATION bin)

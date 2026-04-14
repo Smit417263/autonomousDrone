@@ -37,13 +37,15 @@ double PidController::compute(double setpoint, double measured, double dt) {
     // ── Proportional term ───────────────────────────────────────────────
     const double p_term = kp_ * error;
 
-    // ── Integral term (with anti-windup clamping) ───────────────────────
+    // ── Integral term (with anti-windup clamping) ──────────────────���────
     integral_ += error * dt;
 
-    // Clamp the integral so it cannot push the output beyond saturation.
-    const double max_integral = (output_max_ - p_term) / (ki_ + 1e-12);
-    const double min_integral = (output_min_ - p_term) / (ki_ + 1e-12);
-    integral_ = std::clamp(integral_, min_integral, max_integral);
+    // Symmetric clamp: prevent the integral from exceeding what would
+    // saturate the output on its own.  The old formula used a dynamic
+    // clamp based on p_term which forced the integral deeply negative
+    // during large setpoint steps, severely degrading convergence.
+    const double integral_limit = output_max_ / (ki_ + 1e-12);
+    integral_ = std::clamp(integral_, -integral_limit, integral_limit);
 
     const double i_term = ki_ * integral_;
 
@@ -133,6 +135,12 @@ void FlightController::go_to(const drone::Vec3& target) {
     target_     = target;
     has_target_ = true;
     drone_.set_state(drone::DroneState::kNavigating);
+
+    // Reset horizontal PIDs so stale integral from hover/loiter doesn't
+    // cause overshoot.  Altitude PID is NOT reset because the target
+    // altitude often stays the same between waypoints.
+    position_x_pid_.reset();
+    position_y_pid_.reset();
 }
 
 void FlightController::emergency_stop() {
@@ -163,11 +171,35 @@ void FlightController::update(double dt) {
     const double vz = altitude_pid_.compute(target_.z, baro_reading.altitude_m, dt);
 
     // ── Horizontal position PID ─────────────────────────────────────────
-    const double vx = position_x_pid_.compute(target_.x, gps_reading.position.x, dt);
-    const double vy = position_y_pid_.compute(target_.y, gps_reading.position.y, dt);
+    double vx = position_x_pid_.compute(target_.x, gps_reading.position.x, dt);
+    double vy = position_y_pid_.compute(target_.y, gps_reading.position.y, dt);
+
+    // ── Deceleration profile ──────────────────────────────────────────
+    // Scale horizontal speed based on distance to target so the drone
+    // naturally slows down on approach instead of overshooting.
+    const double dx = target_.x - gps_reading.position.x;
+    const double dy = target_.y - gps_reading.position.y;
+    const double distance_to_target = std::sqrt(dx * dx + dy * dy);
+    const double max_approach_speed = std::min(
+        config::kMaxHorizontalSpeedMs,
+        distance_to_target * config::kDecelerationGain);
+
+    const double h_speed = std::sqrt(vx * vx + vy * vy);
+    if (h_speed > max_approach_speed && h_speed > 1e-6) {
+        const double scale = max_approach_speed / h_speed;
+        vx *= scale;
+        vy *= scale;
+    }
+
+    // ── Obstacle avoidance (potential-field repulsion) ─────────────────
+    drone::Vec3 cmd{vx, vy, vz};
+    if (!obstacles_.empty()) {
+        const auto repulsion = obstacle::combined_repulsion(
+            obstacles_, drone_.position());
+        cmd += repulsion;
+    }
 
     // ── Apply velocity command ──────────────────────────────────────────
-    drone::Vec3 cmd{vx, vy, vz};
     clamp_velocity(cmd);
     drone_.set_velocity(cmd);
 
@@ -201,6 +233,11 @@ void FlightController::clamp_velocity(drone::Vec3& vel) const {
     vel.z = std::clamp(vel.z,
                        -config::kMaxDescentSpeedMs,
                         config::kMaxVerticalSpeedMs);
+}
+
+void FlightController::set_obstacles(
+        const std::vector<obstacle::Obstacle>& obstacles) {
+    obstacles_ = obstacles;
 }
 
 void FlightController::check_battery() {

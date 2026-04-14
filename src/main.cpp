@@ -9,15 +9,32 @@
 #include "drone_config.h"
 #include "flight_controller.h"
 #include "navigation.h"
+#include "obstacle.h"
 #include "sensor.h"
 #include "visualizer.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
 
 // ─── Simulation (runs on background thread) ───────────────────────────────────
 static void run_simulation(SharedState& state) {
+    // Wait for the user to press the play button in the UI.
+    while (!state.sim_started.load() && state.keep_running.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!state.keep_running.load()) return;
+
+    // Read the mission configuration that the UI thread prepared.
+    std::vector<nav::Waypoint> mission_wps;
+    std::vector<obstacle::Obstacle> mission_obs;
+    {
+        std::lock_guard<std::mutex> lk(state.mtx);
+        mission_wps = state.waypoints;
+        mission_obs = state.obstacles;
+    }
+
     // ── Drone + sensors + controller ────────────────────────────────────────
     drone::Drone quad({0.0, 0.0, 0.0});
 
@@ -27,13 +44,16 @@ static void run_simulation(SharedState& state) {
 
     control::FlightController fc{quad, imu, gps, baro};
 
+    // Pass obstacles to the flight controller for avoidance
+    if (!mission_obs.empty()) {
+        fc.set_obstacles(mission_obs);
+    }
+
     // ── Mission ──────────────────────────────────────────────────────────────
     nav::Navigator navigator{fc, quad};
-    navigator.add_waypoint({{  0.0,  0.0, 10.0}, 2.0, "Launch climb"});
-    navigator.add_waypoint({{ 50.0,  0.0, 10.0}, 0.0, "Leg 1 end"});
-    navigator.add_waypoint({{ 50.0, 30.0, 10.0}, 0.0, "Leg 2 end"});
-    navigator.add_waypoint({{  0.0, 30.0, 10.0}, 0.0, "Leg 3 end"});
-    navigator.add_waypoint({{  0.0,  0.0, 10.0}, 0.0, "Return overhead"});
+    for (const auto& wp : mission_wps) {
+        navigator.add_waypoint(wp);
+    }
 
     navigator.on_waypoint_reached([](std::size_t idx, const nav::Waypoint& wp) {
         std::printf("  >>> Waypoint %zu reached: \"%s\"\n", idx, wp.label.c_str());
@@ -71,7 +91,7 @@ static void run_simulation(SharedState& state) {
             auto& f        = state.latest;
             f.position      = quad.position();
             f.velocity      = quad.velocity();
-            f.battery_pct   = (float)quad.battery_pct();
+            f.battery_pct   = static_cast<float>(quad.battery_pct());
             f.drone_state   = quad.state();
             f.mission_state = navigator.mission_state();
             f.sim_time      = sim_time;
@@ -79,7 +99,7 @@ static void run_simulation(SharedState& state) {
             next_update += 1.0 / update_hz;
         }
 
-        // Trail + history sample (same rate — one lock, always in sync)
+        // Trail + history sample
         if (sim_time >= next_trail) {
             auto wp_hist = navigator.current_waypoint_index();
             std::lock_guard<std::mutex> lk(state.mtx);
@@ -90,7 +110,7 @@ static void run_simulation(SharedState& state) {
                 auto& hf        = entry.frame;
                 hf.position      = quad.position();
                 hf.velocity      = quad.velocity();
-                hf.battery_pct   = (float)quad.battery_pct();
+                hf.battery_pct   = static_cast<float>(quad.battery_pct());
                 hf.drone_state   = quad.state();
                 hf.mission_state = navigator.mission_state();
                 hf.sim_time      = sim_time;
@@ -106,8 +126,8 @@ static void run_simulation(SharedState& state) {
         if (sim_time >= next_chart) {
             std::lock_guard<std::mutex> lk(state.mtx);
             if (state.altitude_history.size() < 600) {
-                state.altitude_history.push_back((float)quad.position().z);
-                state.battery_history .push_back((float)quad.battery_pct());
+                state.altitude_history.push_back(static_cast<float>(quad.position().z));
+                state.battery_history .push_back(static_cast<float>(quad.battery_pct()));
             }
             next_chart += 1.0 / chart_hz;
         }
@@ -133,17 +153,9 @@ int main() {
     std::puts("[init] Opening visualizer window...");
 
     SharedState state;
+    // Waypoints and obstacles start empty — the UI setup screen populates them.
 
-    // Pre-populate waypoints so the map renders them from frame 1.
-    state.waypoints = {
-        {{  0.0,  0.0, 10.0}, 2.0, "Launch climb"},
-        {{ 50.0,  0.0, 10.0}, 0.0, "Leg 1 end"},
-        {{ 50.0, 30.0, 10.0}, 0.0, "Leg 2 end"},
-        {{  0.0, 30.0, 10.0}, 0.0, "Leg 3 end"},
-        {{  0.0,  0.0, 10.0}, 0.0, "Return overhead"},
-    };
-
-    // Launch simulation on background thread
+    // Launch simulation on background thread (waits for sim_started flag)
     std::thread sim_thread(run_simulation, std::ref(state));
 
     // Run the visualizer on the main thread (blocks until window is closed)

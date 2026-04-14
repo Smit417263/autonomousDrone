@@ -4,6 +4,7 @@
 
 #include "drone.h"
 #include "navigation.h"
+#include "obstacle.h"
 
 #include <atomic>
 #include <mutex>
@@ -26,7 +27,8 @@ struct SharedState {
 
     TelemetryFrame           latest;
     std::vector<drone::Vec3> trail;             ///< Sampled position history.
-    std::vector<nav::Waypoint> waypoints;       ///< Set once before sim starts.
+    std::vector<nav::Waypoint>       waypoints;   ///< Set once before sim starts.
+    std::vector<obstacle::Obstacle>  obstacles;   ///< Set once before sim starts.
     std::vector<float>       battery_history;   ///< Time-series for chart.
     std::vector<float>       altitude_history;  ///< Time-series for chart.
 
@@ -40,6 +42,11 @@ struct SharedState {
 
     std::atomic<bool> sim_done    {false};
     std::atomic<bool> keep_running{true};
+
+    // ── Simulation control ───────────────────────────────────────────────
+    std::atomic<bool> sim_started{false};     ///< Play button pressed.
+    std::atomic<bool> sim_paused {false};     ///< Pause toggle.
+    std::atomic<int>  selected_scenario{-1};  ///< -1 = custom, 0+ = predefined.
 };
 
 /// Launch the ImGui window. Blocks until the user closes it.

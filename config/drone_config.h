@@ -53,14 +53,14 @@ inline constexpr double kMaxDescentSpeedMs = 3.0;
 
 // ─── PID Gains – Altitude Hold ──────────────────────────────────────────────
 
-inline constexpr double kAltitudeKp = 2.0;
-inline constexpr double kAltitudeKi = 0.5;
+inline constexpr double kAltitudeKp = 2.5;
+inline constexpr double kAltitudeKi = 0.6;
 inline constexpr double kAltitudeKd = 0.0;  // barometer noise is unfiltered; derivative saturates altitude output every tick
 
 // ─── PID Gains – Position Hold (Horizontal) ────────────────────────────────
 
-inline constexpr double kPositionKp = 1.5;
-inline constexpr double kPositionKi = 0.3;
+inline constexpr double kPositionKp = 2.0;
+inline constexpr double kPositionKi = 0.4;
 inline constexpr double kPositionKd = 0.0;  // GPS noise is unfiltered; derivative amplifies it to max velocity every tick
 
 // ─── PID Gains – Yaw Control ───────────────────────────────────────────────
@@ -79,6 +79,10 @@ inline constexpr int kMaxWaypoints = 100;
 
 /// Default loiter time at each waypoint (seconds).  0 = fly through.
 inline constexpr double kDefaultLoiterTimeSec = 0.0;
+
+/// Deceleration gain – controls how aggressively the drone slows on approach
+/// to a waypoint.  max_approach_speed = min(kMaxHorizontalSpeedMs, distance * kDecelerationGain).
+inline constexpr double kDecelerationGain = 1.8;
 
 // ─── Sensor Configuration ───────────────────────────────────────────────────
 
