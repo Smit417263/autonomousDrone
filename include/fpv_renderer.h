@@ -85,9 +85,18 @@ private:
     void draw_ground(const float* vp);
     void draw_cylinder(const float* vp, float cx, float cy, float radius,
                        float height, float r, float g, float b, float a);
+    void draw_cone(const float* vp, float cx, float cy, float base_z,
+                   float radius, float height,
+                   float r, float g, float b, float a);
+    void draw_trees(const float* vp,
+                    const std::vector<nav::Waypoint>& waypoints,
+                    const std::vector<obstacle::Obstacle>& obstacles);
+    void draw_clouds(const float* vp);
     void draw_pole(const float* vp, float cx, float cy, float height,
                    float r, float g, float b);
     void draw_ring(const float* vp, float cx, float cy, float radius,
                    float r, float g, float b, float a);
+    void draw_sphere(const float* vp, float cx, float cy, float cz,
+                     float radius, float r, float g, float b, float a);
     void upload_and_draw(const float* verts, int count, int mode);
 };

@@ -430,6 +430,14 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
     // ── Replay state (persists across frames) ───────────────────────────────
     static bool replay_mode = false;
     static int  scrub_idx   = 0;
+    static bool was_in_setup = true;
+
+    // Reset replay statics when transitioning back to setup
+    if (in_setup && !was_in_setup) {
+        replay_mode = false;
+        scrub_idx   = 0;
+    }
+    was_in_setup = in_setup;
 
     // Determine which frame / trail slice to display
     const TelemetryFrame* disp_frame = &s.latest;
@@ -656,6 +664,49 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
                                  0.f, 105.f,
                                  {cw, ch});
                 ImGui::PopStyleColor();
+            }
+
+            // ── Reset button ───────────────────────────────────────────────
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            // Show a prominent RESET button when mission is done, or a
+            // smaller one while the mission is still running.
+            if (s.sim_done) {
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImVec4(0.75f, 0.20f, 0.20f, 1.f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                      ImVec4(0.90f, 0.30f, 0.30f, 1.f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                                      ImVec4(0.60f, 0.15f, 0.15f, 1.f));
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      ImVec4(1.f, 1.f, 1.f, 1.f));
+                float btn_w = ImGui::GetContentRegionAvail().x;
+                if (ImGui::Button("RESET  (back to setup)", {btn_w, 36.f})) {
+                    state.sim_started.store(false);
+                    state.sim_done.store(false);
+                    std::lock_guard<std::mutex> lk(state.mtx);
+                    state.trail.clear();
+                    state.history.clear();
+                    state.altitude_history.clear();
+                    state.battery_history.clear();
+                    state.latest = TelemetryFrame{};
+                }
+                ImGui::PopStyleColor(4);
+            } else {
+                if (ImGui::SmallButton("Reset")) {
+                    state.sim_started.store(false);
+                    state.sim_done.store(false);
+                    std::lock_guard<std::mutex> lk(state.mtx);
+                    state.trail.clear();
+                    state.history.clear();
+                    state.altitude_history.clear();
+                    state.battery_history.clear();
+                    state.latest = TelemetryFrame{};
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("(abort & return to setup)");
             }
         }
         ImGui::EndChild();

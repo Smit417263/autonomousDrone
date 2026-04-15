@@ -221,27 +221,53 @@ void FpvRenderer::draw_ground(const float* vp) {
     glUseProgram(shader_);
     glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, vp);
 
-    // Solid ground quad
+    // Large base ground quad (dark earth)
     {
-        const float s = 200.f;
+        const float s = 250.f;
         const float ground[] = {
             -s, -s, 0.f,   s, -s, 0.f,   s,  s, 0.f,
             -s, -s, 0.f,   s,  s, 0.f,  -s,  s, 0.f,
         };
-        glUniform4f(u_color_, 0.08f, 0.12f, 0.08f, 1.f);
+        glUniform4f(u_color_, 0.10f, 0.14f, 0.07f, 1.f);
         upload_and_draw(ground, 6, GL_TRIANGLES);
     }
 
-    // Grid lines
+    // Checkerboard grass patches — alternating two greens for visual texture
+    {
+        const float s = 250.f;
+        const float tile = 10.f;
+        std::vector<float> light_tiles;
+        std::vector<float> dark_tiles;
+        const float z = 0.005f;
+        int ix = 0;
+        for (float x = -s; x < s; x += tile, ++ix) {
+            int iy = 0;
+            for (float y = -s; y < s; y += tile, ++iy) {
+                float x1 = x + tile;
+                float y1 = y + tile;
+                auto& dst = ((ix + iy) % 2 == 0) ? light_tiles : dark_tiles;
+                dst.insert(dst.end(), {x, y, z,  x1, y, z,  x1, y1, z});
+                dst.insert(dst.end(), {x, y, z,  x1, y1, z, x, y1, z});
+            }
+        }
+        glUniform4f(u_color_, 0.13f, 0.20f, 0.09f, 1.f);
+        upload_and_draw(light_tiles.data(), (int)(light_tiles.size() / 3),
+                        GL_TRIANGLES);
+        glUniform4f(u_color_, 0.11f, 0.17f, 0.07f, 1.f);
+        upload_and_draw(dark_tiles.data(), (int)(dark_tiles.size() / 3),
+                        GL_TRIANGLES);
+    }
+
+    // Grid lines for reference
     {
         std::vector<float> lines;
-        const float s = 200.f;
+        const float s = 250.f;
         const float step = 10.f;
         for (float v = -s; v <= s; v += step) {
             lines.insert(lines.end(), {v, -s, 0.01f, v,  s, 0.01f});
             lines.insert(lines.end(), {-s, v, 0.01f,  s, v, 0.01f});
         }
-        glUniform4f(u_color_, 0.15f, 0.22f, 0.15f, 1.f);
+        glUniform4f(u_color_, 0.18f, 0.26f, 0.14f, 1.f);
         upload_and_draw(lines.data(), (int)(lines.size() / 3), GL_LINES);
     }
 }
@@ -283,6 +309,145 @@ void FpvRenderer::draw_cylinder(const float* vp, float cx, float cy,
     }
     glUniform4f(u_color_, r * 0.7f, g * 0.7f, b * 0.7f, a);
     upload_and_draw(cap.data(), (int)(cap.size() / 3), GL_TRIANGLES);
+}
+
+void FpvRenderer::draw_cone(const float* vp, float cx, float cy, float base_z,
+                             float radius, float h,
+                             float r, float g, float b, float a) {
+    glUseProgram(shader_);
+    glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, vp);
+
+    constexpr int segs = 16;
+    std::vector<float> verts;
+    verts.reserve(segs * 3 * 3);
+
+    float tip_z = base_z + h;
+    for (int i = 0; i < segs; ++i) {
+        float a0 = (float)i       / (float)segs * 6.2831853f;
+        float a1 = (float)(i + 1) / (float)segs * 6.2831853f;
+        float x0 = cx + radius * std::cos(a0);
+        float y0 = cy + radius * std::sin(a0);
+        float x1 = cx + radius * std::cos(a1);
+        float y1 = cy + radius * std::sin(a1);
+
+        // Side triangle
+        verts.insert(verts.end(), {cx, cy, tip_z,  x0, y0, base_z,  x1, y1, base_z});
+    }
+
+    glUniform4f(u_color_, r, g, b, a);
+    upload_and_draw(verts.data(), (int)(verts.size() / 3), GL_TRIANGLES);
+}
+
+void FpvRenderer::draw_trees(const float* vp,
+                              const std::vector<nav::Waypoint>& waypoints,
+                              const std::vector<obstacle::Obstacle>& obstacles) {
+    // Deterministic pseudo-random tree placement using a simple LCG.
+    // Seed is fixed so positions are stable across frames.
+    constexpr int num_trees = 50;
+    constexpr float area_min_x = -50.f;
+    constexpr float area_max_x = 150.f;
+    constexpr float area_min_y = -50.f;
+    constexpr float area_max_y = 150.f;
+    constexpr float min_clearance = 8.f;
+
+    uint32_t seed = 0xDEAD'BEEFu;
+    auto lcg = [&seed]() -> float {
+        seed = seed * 1664525u + 1013904223u;
+        return (float)(seed & 0x00FFFFFFu) / (float)0x01000000u;
+    };
+
+    for (int t = 0; t < num_trees; ++t) {
+        float tx = area_min_x + lcg() * (area_max_x - area_min_x);
+        float ty = area_min_y + lcg() * (area_max_y - area_min_y);
+
+        // Derive tree dimensions from random values
+        float trunk_h = 3.f + lcg() * 3.f;     // 3-6m
+        float crown_r = 1.8f + lcg() * 1.5f;   // 1.8-3.3m
+        float crown_h = 3.f + lcg() * 2.f;     // 3-5m
+
+        // Skip trees too close to waypoints
+        bool too_close = false;
+        for (const auto& wp : waypoints) {
+            float dx = tx - (float)wp.position.x;
+            float dy = ty - (float)wp.position.y;
+            if (dx * dx + dy * dy < min_clearance * min_clearance) {
+                too_close = true;
+                break;
+            }
+        }
+        if (too_close) continue;
+
+        // Skip trees too close to obstacles
+        for (const auto& obs : obstacles) {
+            float dx = tx - (float)obs.center.x;
+            float dy = ty - (float)obs.center.y;
+            float clear = (float)obs.radius + min_clearance;
+            if (dx * dx + dy * dy < clear * clear) {
+                too_close = true;
+                break;
+            }
+        }
+        if (too_close) continue;
+
+        // Brown trunk
+        draw_cylinder(vp, tx, ty, 0.4f, trunk_h,
+                      0.35f, 0.22f, 0.10f, 1.f);
+
+        // Green foliage cone
+        float green_r = 0.10f + lcg() * 0.15f;
+        float green_g = 0.35f + lcg() * 0.20f;
+        float green_b = 0.05f + lcg() * 0.08f;
+        draw_cone(vp, tx, ty, trunk_h, crown_r, crown_h,
+                  green_r, green_g, green_b, 1.f);
+    }
+}
+
+void FpvRenderer::draw_clouds(const float* vp) {
+    // Fixed-position clouds at high altitude, rendered as flat ellipses.
+    // Semi-transparent white/light-gray.
+    glUseProgram(shader_);
+
+    struct Cloud { float x, y, z, rx, ry; };
+    constexpr Cloud clouds[] = {
+        { 20.f,  30.f, 40.f, 12.f, 8.f},
+        { 80.f,  60.f, 45.f, 15.f, 9.f},
+        {-10.f,  90.f, 38.f, 10.f, 7.f},
+        { 50.f, -20.f, 42.f, 14.f, 10.f},
+        {120.f,  40.f, 48.f, 11.f, 8.f},
+        { 30.f, 110.f, 35.f, 13.f, 9.f},
+        { 70.f,  10.f, 44.f, 16.f, 10.f},
+        {-30.f,  50.f, 37.f, 12.f, 7.f},
+        {100.f, 100.f, 50.f, 14.f, 11.f},
+        { 10.f, -10.f, 36.f, 10.f, 8.f},
+        {140.f,  80.f, 43.f, 11.f, 7.f},
+        { 60.f,  70.f, 46.f, 13.f, 9.f},
+    };
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // Disable depth writes so clouds don't block each other harshly
+    glDepthMask(GL_FALSE);
+
+    constexpr int segs = 20;
+    for (const auto& c : clouds) {
+        glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, vp);
+
+        std::vector<float> verts;
+        verts.reserve(segs * 3 * 3);
+        for (int i = 0; i < segs; ++i) {
+            float a0 = (float)i       / (float)segs * 6.2831853f;
+            float a1 = (float)(i + 1) / (float)segs * 6.2831853f;
+            verts.insert(verts.end(), {
+                c.x, c.y, c.z,
+                c.x + c.rx * std::cos(a0), c.y + c.ry * std::sin(a0), c.z,
+                c.x + c.rx * std::cos(a1), c.y + c.ry * std::sin(a1), c.z
+            });
+        }
+        glUniform4f(u_color_, 0.95f, 0.95f, 0.97f, 0.45f);
+        upload_and_draw(verts.data(), (int)(verts.size() / 3), GL_TRIANGLES);
+    }
+
+    glDepthMask(GL_TRUE);
 }
 
 void FpvRenderer::draw_pole(const float* vp, float cx, float cy, float h,
@@ -327,6 +492,66 @@ void FpvRenderer::draw_ring(const float* vp, float cx, float cy, float radius,
     }
     glUniform4f(u_color_, r, g, b, a);
     upload_and_draw(verts.data(), (int)(verts.size() / 3), GL_LINES);
+}
+
+void FpvRenderer::draw_sphere(const float* vp_mat, float cx, float cy, float cz,
+                               float radius,
+                               float r, float g, float b, float a) {
+    glUseProgram(shader_);
+    glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, vp_mat);
+
+    constexpr int lat_segs = 16;
+    constexpr int lon_segs = 24;
+    constexpr float pi  = 3.14159265358979f;
+    constexpr float tau = 2.f * pi;
+
+    std::vector<float> verts;
+    verts.reserve(
+        static_cast<std::size_t>(lat_segs) *
+        static_cast<std::size_t>(lon_segs) * 6u * 3u);
+
+    for (int i = 0; i < lat_segs; ++i) {
+        float theta0 = pi * static_cast<float>(i)     / static_cast<float>(lat_segs);
+        float theta1 = pi * static_cast<float>(i + 1) / static_cast<float>(lat_segs);
+        float st0 = std::sin(theta0), ct0 = std::cos(theta0);
+        float st1 = std::sin(theta1), ct1 = std::cos(theta1);
+
+        for (int j = 0; j < lon_segs; ++j) {
+            float phi0 = tau * static_cast<float>(j)     / static_cast<float>(lon_segs);
+            float phi1 = tau * static_cast<float>(j + 1) / static_cast<float>(lon_segs);
+            float cp0 = std::cos(phi0), sp0 = std::sin(phi0);
+            float cp1 = std::cos(phi1), sp1 = std::sin(phi1);
+
+            // Four corners of the quad on the sphere surface
+            float x00 = cx + radius * st0 * cp0;
+            float y00 = cy + radius * st0 * sp0;
+            float z00 = cz + radius * ct0;
+
+            float x10 = cx + radius * st1 * cp0;
+            float y10 = cy + radius * st1 * sp0;
+            float z10 = cz + radius * ct1;
+
+            float x01 = cx + radius * st0 * cp1;
+            float y01 = cy + radius * st0 * sp1;
+            float z01 = cz + radius * ct0;
+
+            float x11 = cx + radius * st1 * cp1;
+            float y11 = cy + radius * st1 * sp1;
+            float z11 = cz + radius * ct1;
+
+            // Triangle 1
+            verts.insert(verts.end(), {x00, y00, z00,
+                                       x10, y10, z10,
+                                       x11, y11, z11});
+            // Triangle 2
+            verts.insert(verts.end(), {x00, y00, z00,
+                                       x11, y11, z11,
+                                       x01, y01, z01});
+        }
+    }
+
+    glUniform4f(u_color_, r, g, b, a);
+    upload_and_draw(verts.data(), static_cast<int>(verts.size() / 3), GL_TRIANGLES);
 }
 
 // ─── Main render ────────────────────────────────────────────────────────────
@@ -430,6 +655,12 @@ void FpvRenderer::render(const drone::Vec3& cam_pos,
     // Ground
     draw_ground(vp);
 
+    // Trees (drawn before obstacles/waypoints so they don't occlude markers)
+    draw_trees(vp, waypoints, obstacles);
+
+    // Clouds (high-altitude, semi-transparent)
+    draw_clouds(vp);
+
     // Obstacles
     for (const auto& obs : obstacles) {
         // Physical obstacle (red cylinder, tall)
@@ -456,6 +687,12 @@ void FpvRenderer::render(const drone::Vec3& cam_pos,
 
         draw_pole(vp, (float)wp.position.x, (float)wp.position.y,
                   (float)wp.position.z, r, g, b);
+    }
+
+    // Draw drone model as a blue sphere in third-person mode
+    if (camera_mode_ == CameraMode::kThirdPerson) {
+        draw_sphere(vp, smooth_x_, smooth_y_, smooth_z_, 1.2f,
+                    0.2f, 0.5f, 1.0f, 1.0f);
     }
 
     glDisable(GL_BLEND);
