@@ -149,6 +149,8 @@ FpvRenderer::~FpvRenderer() {
 }
 
 bool FpvRenderer::init(int width, int height) {
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
     width_  = width;
     height_ = height;
 
@@ -200,6 +202,8 @@ void FpvRenderer::create_fbo() {
 }
 
 void FpvRenderer::resize(int width, int height) {
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
     if (width == width_ && height == height_) return;
     width_  = width;
     height_ = height;

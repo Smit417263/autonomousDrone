@@ -142,9 +142,17 @@ static void run_simulation(SharedState& state) {
                 break;
         }
 
-        state.sim_done.store(true);
-        state.sim_started.store(false);
-        std::puts("[done] Simulation finished.");
+        // Only mark sim_done if the run wasn't aborted by the UI (RESET
+        // clears sim_started).  Without this guard the sim thread would
+        // re-set sim_done=true after the user already cleared it, forcing
+        // the user back to the "MISSION COMPLETE" screen instead of setup.
+        if (state.sim_started.load()) {
+            state.sim_done.store(true);
+            state.sim_started.store(false);
+            std::puts("[done] Simulation finished.");
+        } else {
+            std::puts("[done] Simulation aborted by user.");
+        }
     }  // outer while — wait for next run
 }
 

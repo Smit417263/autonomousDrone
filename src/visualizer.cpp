@@ -425,7 +425,7 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
 void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
     ImGuiIO& io = ImGui::GetIO();
 
-    const bool in_setup = !s.sim_started;
+    const bool in_setup = !s.sim_started && !s.sim_done;
 
     // ── Replay state (persists across frames) ───────────────────────────────
     static bool replay_mode = false;
