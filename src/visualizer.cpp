@@ -27,6 +27,7 @@
 #include "flight_patterns.h"
 #include "flight_stats.h"
 #include "fpv_renderer.h"
+#include "gpx_kml.h"
 #include "scenarios.h"
 
 #include <algorithm>
@@ -52,6 +53,10 @@ struct RenderSnap {
     bool                     sim_done    = false;
     bool                     sim_started = false;
     bool                     manual_mode = false;
+    // Swarm
+    bool                     swarm_enabled = false;
+    std::vector<std::vector<drone::Vec3>> swarm_trails;
+    std::vector<TelemetryFrame>           swarm_latest;
 };
 
 RenderSnap take_snapshot(SharedState& state) {
@@ -70,6 +75,9 @@ RenderSnap take_snapshot(SharedState& state) {
     s.sim_done         = state.sim_done.load();
     s.sim_started      = state.sim_started.load();
     s.manual_mode      = state.manual_mode.load();
+    s.swarm_enabled    = state.swarm_enabled.load();
+    s.swarm_trails     = state.swarm_trails;
+    s.swarm_latest     = state.swarm_latest;
     return s;
 }
 
@@ -317,6 +325,39 @@ void draw_map(const RenderSnap& s, std::size_t trail_count,
                               {c.x - r*0.6f, c.y + r*0.55f},
                               {c.x + r*0.6f, c.y + r*0.55f},
                               IM_COL32(255, 255, 255, 210), 1.5f);
+    }
+
+    // Swarm follower trails and markers (index 1+ ; leader is the main trail)
+    if (s.swarm_enabled && s.swarm_trails.size() > 1) {
+        constexpr ImU32 swarm_colors[] = {
+            IM_COL32(  0, 180, 255, 200),  // cyan
+            IM_COL32(255, 160,   0, 200),  // orange
+            IM_COL32(180,  60, 255, 200),  // purple
+            IM_COL32(255, 255,   0, 200),  // yellow
+        };
+        for (std::size_t di = 1; di < s.swarm_trails.size(); ++di) {
+            ImU32 col = swarm_colors[(di - 1) % 4];
+            // Trail
+            const auto& st = s.swarm_trails[di];
+            for (std::size_t j = 1; j < st.size(); ++j) {
+                ImVec2 a = t.w2c((float)st[j-1].x, (float)st[j-1].y);
+                ImVec2 b = t.w2c((float)st[j].x,   (float)st[j].y);
+                int alpha = (int)(55 + 185 * ((float)j / (float)st.size()));
+                dl->AddLine(a, b, (col & 0x00FFFFFFu) | ((ImU32)alpha << 24), 1.8f);
+            }
+            // Marker
+            if (di < s.swarm_latest.size()) {
+                const auto& sf = s.swarm_latest[di];
+                if (sf.sim_time > 0.0 || sf.drone_state != drone::DroneState::kDisarmed) {
+                    const ImVec2 c = t.w2c((float)sf.position.x, (float)sf.position.y);
+                    dl->AddCircleFilled(c, 7.f, col);
+                    dl->AddCircle(c, 7.f, IM_COL32(255, 255, 255, 180), 0, 1.5f);
+                    char lbl[8];
+                    std::snprintf(lbl, sizeof(lbl), "D%zu", di);
+                    dl->AddText({c.x + 9.f, c.y - 6.f}, col, lbl);
+                }
+            }
+        }
     }
 }
 
@@ -913,6 +954,125 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
     ImGui::Separator();
     ImGui::Spacing();
 
+    // ── Swarm controls ────────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("Multi-Drone Swarm")) {
+        ImGui::Indent(8.f);
+        bool sw_en = state.swarm_enabled.load();
+        if (ImGui::Checkbox("Enable Swarm", &sw_en)) {
+            state.swarm_enabled.store(sw_en);
+        }
+        if (sw_en) {
+            int sc = state.swarm_count.load();
+            if (ImGui::SliderInt("Drone Count", &sc, 2, 5)) {
+                state.swarm_count.store(sc);
+            }
+            const char* formations[] = {"Line", "V-Formation", "Circle", "Grid"};
+            int fi = state.swarm_formation.load();
+            if (ImGui::Combo("Formation", &fi, formations, 4)) {
+                state.swarm_formation.store(fi);
+            }
+            ImGui::TextDisabled("  Leader follows the mission route.");
+            ImGui::TextDisabled("  Followers maintain formation offsets.");
+        }
+        ImGui::Unindent(8.f);
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // ── GPX / KML Import & Export ──────────────────────────────────────────
+    {
+        static char import_path[256] = "mission.gpx";
+        static char export_msg[128]  = "";
+        static double msg_time       = 0.0;
+
+        if (ImGui::CollapsingHeader("Import / Export")) {
+            ImGui::Indent(8.f);
+
+            // Export buttons
+            if (ImGui::Button("Export GPX")) {
+                std::lock_guard<std::mutex> lk(state.mtx);
+                auto xml = gpxkml::export_gpx(state.waypoints);
+                if (gpxkml::save_to_file("mission.gpx", xml))
+                    std::snprintf(export_msg, sizeof(export_msg),
+                                  "Exported %zu waypoints to mission.gpx",
+                                  state.waypoints.size());
+                else
+                    std::snprintf(export_msg, sizeof(export_msg), "Error writing mission.gpx");
+                msg_time = ImGui::GetTime();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Export KML")) {
+                std::lock_guard<std::mutex> lk(state.mtx);
+                auto xml = gpxkml::export_kml(state.waypoints);
+                if (gpxkml::save_to_file("mission.kml", xml))
+                    std::snprintf(export_msg, sizeof(export_msg),
+                                  "Exported %zu waypoints to mission.kml",
+                                  state.waypoints.size());
+                else
+                    std::snprintf(export_msg, sizeof(export_msg), "Error writing mission.kml");
+                msg_time = ImGui::GetTime();
+            }
+
+            ImGui::Spacing();
+
+            // Import
+            ImGui::SetNextItemWidth(180.f);
+            ImGui::InputText("File path", import_path, sizeof(import_path));
+            if (ImGui::Button("Import GPX")) {
+                auto xml = gpxkml::load_from_file(import_path);
+                if (xml.empty()) {
+                    std::snprintf(export_msg, sizeof(export_msg), "Error: cannot read %s", import_path);
+                } else {
+                    auto wps = gpxkml::import_gpx(xml);
+                    if (wps.empty()) {
+                        std::snprintf(export_msg, sizeof(export_msg), "No waypoints found in GPX");
+                    } else {
+                        std::lock_guard<std::mutex> lk(state.mtx);
+                        state.waypoints = wps;
+                        std::snprintf(export_msg, sizeof(export_msg),
+                                      "Imported %zu waypoints from GPX", wps.size());
+                    }
+                }
+                msg_time = ImGui::GetTime();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Import KML")) {
+                auto xml = gpxkml::load_from_file(import_path);
+                if (xml.empty()) {
+                    std::snprintf(export_msg, sizeof(export_msg), "Error: cannot read %s", import_path);
+                } else {
+                    auto wps = gpxkml::import_kml(xml);
+                    if (wps.empty()) {
+                        std::snprintf(export_msg, sizeof(export_msg), "No waypoints found in KML");
+                    } else {
+                        std::lock_guard<std::mutex> lk(state.mtx);
+                        state.waypoints = wps;
+                        std::snprintf(export_msg, sizeof(export_msg),
+                                      "Imported %zu waypoints from KML", wps.size());
+                    }
+                }
+                msg_time = ImGui::GetTime();
+            }
+
+            // Status message (fades after 3 seconds)
+            if (export_msg[0] != '\0') {
+                double elapsed = ImGui::GetTime() - msg_time;
+                if (elapsed < 3.0) {
+                    float alpha = static_cast<float>(1.0 - elapsed / 3.0);
+                    ImGui::TextColored(ImVec4(0.2f, 1.f, 0.4f, alpha), "%s", export_msg);
+                } else {
+                    export_msg[0] = '\0';
+                }
+            }
+
+            ImGui::Unindent(8.f);
+        }
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     // ── Path planning toggle ───────────────────────────────────────────────
     {
         bool pp = state.use_path_planning.load();
@@ -922,6 +1082,30 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
         if (pp) {
             ImGui::TextDisabled("  Planner runs once at mission start.");
         }
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // ── MAVLink Output ───────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("MAVLink Output")) {
+        ImGui::Indent(8.f);
+        bool mav_en = state.mavlink_enabled.load();
+        if (ImGui::Checkbox("Enable MAVLink UDP Output", &mav_en)) {
+            state.mavlink_enabled.store(mav_en);
+        }
+        if (mav_en) {
+            int mav_port = state.mavlink_port.load();
+            ImGui::SetNextItemWidth(120.f);
+            if (ImGui::InputInt("Port", &mav_port)) {
+                if (mav_port > 1024 && mav_port < 65536)
+                    state.mavlink_port.store(mav_port);
+            }
+            ImGui::TextColored(ImVec4(0.3f, 1.f, 0.5f, 1.f),
+                "Streams to UDP 127.0.0.1:%d", mav_port);
+            ImGui::TextDisabled("  Connect QGroundControl or Mission Planner.");
+        }
+        ImGui::Unindent(8.f);
     }
     ImGui::Spacing();
     ImGui::Separator();

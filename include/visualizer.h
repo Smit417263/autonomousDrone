@@ -67,6 +67,17 @@ struct SharedState {
     // ── Manual flight control ────────────────────────────────────────────
     std::atomic<bool> manual_mode{false};     ///< Toggle between auto and manual.
     drone::Vec3       manual_velocity{};      ///< Commanded velocity (guarded by mtx).
+
+    // ── Swarm ───────────────────────────────────────────────────────────
+    std::atomic<bool> swarm_enabled{false};
+    std::atomic<int>  swarm_count{3};         ///< 2-5 drones.
+    std::atomic<int>  swarm_formation{0};     ///< 0=line, 1=V, 2=circle, 3=grid.
+    std::vector<std::vector<drone::Vec3>> swarm_trails;  ///< Per-drone trails (guarded by mtx).
+    std::vector<TelemetryFrame>           swarm_latest;  ///< Per-drone telemetry (guarded by mtx).
+
+    // ── MAVLink ─────────────────────────────────────────────────────────
+    std::atomic<bool> mavlink_enabled{false};
+    std::atomic<int>  mavlink_port{14550};
 };
 
 /// Launch the ImGui window. Blocks until the user closes it.
