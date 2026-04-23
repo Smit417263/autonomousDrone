@@ -12,6 +12,7 @@
 #include "geofence.h"
 #include "navigation.h"
 #include "obstacle.h"
+#include "path_planner.h"
 #include "sensor.h"
 #include "visualizer.h"
 #include "wind.h"
@@ -41,6 +42,48 @@ static void run_simulation(SharedState& state) {
             mission_obs = state.obstacles;
             mission_gzones = state.geofence_zones;
             mission_gbounds = state.geofence_bounds;
+        }
+
+        // ── RRT* path planning (runs once at mission start) ────────────────
+        if (state.use_path_planning.load() && mission_wps.size() >= 2 &&
+            (!mission_obs.empty() || !mission_gzones.empty())) {
+            std::puts("[plan] Running RRT* path planner...");
+            planner::PlannerConfig pcfg;
+            std::vector<nav::Waypoint> planned_wps;
+            std::vector<drone::Vec3> full_planned_path;
+
+            drone::Vec3 prev_pos = {0.0, 0.0, mission_wps[0].position.z};
+            for (std::size_t wi = 0; wi < mission_wps.size(); ++wi) {
+                const auto& wp = mission_wps[wi];
+                auto segment = planner::plan_path(
+                    prev_pos, wp.position, mission_obs, mission_gzones, pcfg);
+
+                for (std::size_t si = 1; si < segment.size(); ++si) {
+                    full_planned_path.push_back(segment[si]);
+                    if (si < segment.size() - 1) {
+                        nav::Waypoint iwp;
+                        iwp.position = segment[si];
+                        iwp.loiter_time_sec = 0.0;
+                        iwp.label = "";
+                        planned_wps.push_back(iwp);
+                    } else {
+                        planned_wps.push_back(wp);
+                    }
+                }
+                prev_pos = wp.position;
+            }
+
+            std::printf("[plan] Planned %zu waypoints (was %zu).\n",
+                        planned_wps.size(), mission_wps.size());
+            mission_wps = planned_wps;
+
+            {
+                std::lock_guard<std::mutex> lk(state.mtx);
+                state.planned_path = full_planned_path;
+            }
+        } else {
+            std::lock_guard<std::mutex> lk(state.mtx);
+            state.planned_path.clear();
         }
 
         // ── Drone + sensors + controller ────────────────────────────────────
@@ -155,6 +198,10 @@ static void run_simulation(SharedState& state) {
                     f.velocity      = quad.velocity();
                     f.wind          = quad.wind_velocity();
                     f.battery_pct   = static_cast<float>(quad.battery_pct());
+                    f.battery_voltage    = static_cast<float>(quad.battery_model().voltage());
+                    f.battery_temp_c     = static_cast<float>(quad.battery_model().temperature_c());
+                    f.battery_current_a  = static_cast<float>(quad.battery_model().current_amps());
+                    f.est_flight_time_sec = static_cast<float>(quad.battery_model().time_remaining_sec());
                     f.drone_state   = quad.state();
                     f.mission_state = navigator.mission_state();
                     f.sim_time      = sim_time;
@@ -185,6 +232,10 @@ static void run_simulation(SharedState& state) {
                     hf.velocity      = quad.velocity();
                     hf.wind          = quad.wind_velocity();
                     hf.battery_pct   = static_cast<float>(quad.battery_pct());
+                    hf.battery_voltage    = static_cast<float>(quad.battery_model().voltage());
+                    hf.battery_temp_c     = static_cast<float>(quad.battery_model().temperature_c());
+                    hf.battery_current_a  = static_cast<float>(quad.battery_model().current_amps());
+                    hf.est_flight_time_sec = static_cast<float>(quad.battery_model().time_remaining_sec());
                     hf.drone_state   = quad.state();
                     hf.mission_state = navigator.mission_state();
                     hf.sim_time      = sim_time;

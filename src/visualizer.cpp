@@ -24,6 +24,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "visualizer.h"
+#include "flight_patterns.h"
 #include "flight_stats.h"
 #include "fpv_renderer.h"
 #include "scenarios.h"
@@ -47,6 +48,7 @@ struct RenderSnap {
     std::vector<float>       battery_history;
     std::vector<float>       altitude_history;
     std::vector<SharedState::HistoryEntry> history;
+    std::vector<drone::Vec3> planned_path;
     bool                     sim_done    = false;
     bool                     sim_started = false;
     bool                     manual_mode = false;
@@ -64,6 +66,7 @@ RenderSnap take_snapshot(SharedState& state) {
     s.battery_history  = state.battery_history;
     s.altitude_history = state.altitude_history;
     s.history          = state.history;
+    s.planned_path     = state.planned_path;
     s.sim_done         = state.sim_done.load();
     s.sim_started      = state.sim_started.load();
     s.manual_mode      = state.manual_mode.load();
@@ -259,6 +262,18 @@ void draw_map(const RenderSnap& s, std::size_t trail_count,
         ImVec2 b = t.w2c((float)s.waypoints[i].position.x,
                          (float)s.waypoints[i].position.y);
         dl->AddLine(a, b, IM_COL32(50, 90, 160, 180), 1.5f);
+    }
+
+    // RRT* planned path (thinner cyan lines)
+    if (s.planned_path.size() >= 2) {
+        drone::Vec3 origin_pt = {0.0, 0.0, 0.0};
+        ImVec2 prev = t.w2c((float)origin_pt.x, (float)origin_pt.y);
+        for (std::size_t i = 0; i < s.planned_path.size(); ++i) {
+            ImVec2 cur = t.w2c((float)s.planned_path[i].x,
+                               (float)s.planned_path[i].y);
+            dl->AddLine(prev, cur, IM_COL32(0, 220, 255, 160), 1.0f);
+            prev = cur;
+        }
     }
 
     // Drone trail
@@ -709,6 +724,67 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
     ImGui::Separator();
     ImGui::Spacing();
 
+    // ── Flight Pattern generators ──────────────────────────────────────────
+    ImGui::TextDisabled("FLIGHT PATTERNS");
+
+    static float fp_cx = 0.f, fp_cy = 0.f;
+    static float fp_width = 100.f, fp_height = 60.f;
+    static float fp_alt = 15.f, fp_spacing = 10.f;
+    static float fp_radius = 20.f;
+
+    ImGui::PushItemWidth(60.f);
+    ImGui::InputFloat("CX##fp", &fp_cx, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("CY##fp", &fp_cy, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("Alt##fp", &fp_alt, 0, 0, "%.0f");
+    ImGui::PopItemWidth();
+
+    ImGui::PushItemWidth(60.f);
+    ImGui::InputFloat("W##fp", &fp_width, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("H##fp", &fp_height, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("Sp##fp", &fp_spacing, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("R##fp", &fp_radius, 0, 0, "%.0f");
+    ImGui::PopItemWidth();
+
+    if (ImGui::Button("Generate Grid Survey")) {
+        auto wps = flight_patterns::grid_survey(
+            {(double)fp_cx, (double)fp_cy, 0.0},
+            (double)fp_width, (double)fp_height,
+            (double)fp_alt, (double)fp_spacing);
+        std::lock_guard<std::mutex> lk(state.mtx);
+        for (auto& w : wps) state.waypoints.push_back(w);
+        combo_idx = 0;
+        state.selected_scenario.store(-1);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Generate Orbit")) {
+        auto wps = flight_patterns::orbit_pattern(
+            {(double)fp_cx, (double)fp_cy, 0.0},
+            (double)fp_radius, (double)fp_alt, 12, 1.0);
+        std::lock_guard<std::mutex> lk(state.mtx);
+        for (auto& w : wps) state.waypoints.push_back(w);
+        combo_idx = 0;
+        state.selected_scenario.store(-1);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Generate Spiral")) {
+        auto wps = flight_patterns::spiral_pattern(
+            {(double)fp_cx, (double)fp_cy, 0.0},
+            5.0, (double)fp_radius, (double)fp_alt, 24);
+        std::lock_guard<std::mutex> lk(state.mtx);
+        for (auto& w : wps) state.waypoints.push_back(w);
+        combo_idx = 0;
+        state.selected_scenario.store(-1);
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     // ── Obstacle list ───────────────────────────────────────────────────────
     ImGui::TextDisabled("OBSTACLES (%zu)", snap.obstacles.size());
     for (std::size_t i = 0; i < snap.obstacles.size(); ++i) {
@@ -833,6 +909,20 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
     }
 
     ImGui::Spacing();
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // ── Path planning toggle ───────────────────────────────────────────────
+    {
+        bool pp = state.use_path_planning.load();
+        if (ImGui::Checkbox("Enable Path Planning (RRT*)", &pp)) {
+            state.use_path_planning.store(pp);
+        }
+        if (pp) {
+            ImGui::TextDisabled("  Planner runs once at mission start.");
+        }
+    }
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -1051,6 +1141,28 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
             ImGui::ProgressBar(bat / 100.f, {-1.f, 0.f});
             ImGui::PopStyleColor();
             ImGui::Text("  %.1f %%", (double)bat);
+            ImGui::Text("  Voltage:  %.1f V", (double)disp_frame->battery_voltage);
+            ImGui::Text("  Current:  %.1f A", (double)disp_frame->battery_current_a);
+            {
+                const float btemp = disp_frame->battery_temp_c;
+                ImVec4 temp_col;
+                if (btemp < 35.f) {
+                    temp_col = ImVec4(0.3f, 0.9f, 0.3f, 1.f);   // green
+                } else if (btemp < 45.f) {
+                    temp_col = ImVec4(1.0f, 0.85f, 0.2f, 1.f);  // yellow
+                } else {
+                    temp_col = ImVec4(0.95f, 0.3f, 0.3f, 1.f);  // red
+                }
+                ImGui::PushStyleColor(ImGuiCol_Text, temp_col);
+                ImGui::Text("  Temp:     %.1f C", (double)btemp);
+                ImGui::PopStyleColor();
+            }
+            {
+                const float eft = disp_frame->est_flight_time_sec;
+                const int mins = static_cast<int>(eft / 60.f);
+                const int secs = static_cast<int>(eft) % 60;
+                ImGui::Text("  Est time: %d:%02d", mins, secs);
+            }
 
             ImGui::Spacing();
             ImGui::TextDisabled("STATES");

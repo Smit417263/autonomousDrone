@@ -19,6 +19,10 @@ struct TelemetryFrame {
     drone::Vec3       velocity      = {};
     drone::Vec3       wind          = {};
     float             battery_pct   = 100.f;
+    float             battery_voltage    = 16.8f;
+    float             battery_temp_c     = 20.f;
+    float             battery_current_a  = 0.f;
+    float             est_flight_time_sec = 0.f;
     drone::DroneState drone_state   = drone::DroneState::kDisarmed;
     nav::MissionState mission_state = nav::MissionState::kIdle;
     double            sim_time      = 0.0;
@@ -55,6 +59,10 @@ struct SharedState {
     std::atomic<bool> sim_started{false};     ///< Play button pressed.
     std::atomic<bool> sim_paused {false};     ///< Pause toggle.
     std::atomic<int>  selected_scenario{-1};  ///< -1 = custom, 0+ = predefined.
+
+    // ── Path planning ───────────────────────────────────────────────────
+    std::atomic<bool> use_path_planning{false}; ///< Enable RRT* path planning.
+    std::vector<drone::Vec3> planned_path;      ///< Planned path for visualizer (guarded by mtx).
 
     // ── Manual flight control ────────────────────────────────────────────
     std::atomic<bool> manual_mode{false};     ///< Toggle between auto and manual.

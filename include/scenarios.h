@@ -2,6 +2,7 @@
 /// @file scenarios.h
 /// @brief Predefined test scenarios for the drone simulation.
 
+#include "flight_patterns.h"
 #include "navigation.h"
 #include "obstacle.h"
 
@@ -70,6 +71,18 @@ inline std::vector<Scenario> get_all() {
             {{30, 25, 0}, 3, 2, "Wall 5"},
             {{30, 35, 0}, 3, 2, "Wall 6"},
         }},
+        {"Grid Survey",
+         "100x60m lawnmower survey at 15m altitude, 10m line spacing",
+         flight_patterns::grid_survey({0, 0, 0}, 100, 60, 15, 10, "GS"),
+         {}},
+        {"Orbit POI",
+         "20m-radius orbit at 12m altitude, 12 photo stations with 1s loiter",
+         flight_patterns::orbit_pattern({30, 30, 0}, 20, 12, 12, 1.0, "ORB"),
+         {}},
+        {"Spiral Search",
+         "Expanding spiral search from 5m to 40m radius at 10m altitude",
+         flight_patterns::spiral_pattern({25, 25, 0}, 5, 40, 10, 24, "SPR"),
+         {}},
     };
 }
 

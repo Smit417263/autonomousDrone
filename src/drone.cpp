@@ -57,7 +57,7 @@ Drone::Drone(Vec3 start_position)
     : position_{start_position}
     , velocity_{0, 0, 0}
     , orientation_{0, 0, 0}
-    , battery_pct_{100.0}
+    , battery_model_{}
     , state_{DroneState::kDisarmed}
 {}
 
@@ -69,9 +69,7 @@ void Drone::set_state(DroneState s)        { state_       = s; }
 void Drone::set_wind(const Vec3& w)        { wind_velocity_ = w; }
 
 void Drone::adjust_battery(double delta_pct) {
-    battery_pct_ += delta_pct;
-    if (battery_pct_ > 100.0) battery_pct_ = 100.0;
-    if (battery_pct_ < 0.0)   battery_pct_ = 0.0;
+    battery_model_.adjust_soc(delta_pct);
 }
 
 // ── Kinematic update ────────────────────────────────────────────────────────
@@ -81,11 +79,15 @@ void Drone::update(double dt) {
     position_ += velocity_ * dt;
     position_ += wind_velocity_ * dt;
 
-    // Simple battery drain model: drain is proportional to thrust (speed).
-    // At full speed the drone drains ~1 % per second; at hover ~0.2 %/s.
-    const double speed   = velocity_.magnitude();
-    const double drain   = (0.08 + 0.02 * speed) * dt;  // % per tick
-    adjust_battery(-drain);
+    // Compute thrust fraction: speed relative to max horizontal speed,
+    // with vertical component adding extra load.
+    const double speed = velocity_.magnitude();
+    const double max_speed = config::kMaxHorizontalSpeedMs;
+    const double vertical  = std::abs(velocity_.z);
+    const double thrust_frac = std::min(
+        (speed + vertical * 0.5) / max_speed, 1.0);
+
+    battery_model_.update(dt, thrust_frac);
 }
 
 // ── Arming / disarming ──────────────────────────────────────────────────────
@@ -94,7 +96,7 @@ bool Drone::arm() {
     if (state_ != DroneState::kDisarmed) {
         return false;   // Already armed or in-flight.
     }
-    if (battery_pct_ < config::kCriticalBatteryThresholdPct) {
+    if (battery_model_.soc() < config::kCriticalBatteryThresholdPct) {
         return false;   // Refuse to arm on a nearly-dead battery.
     }
     state_ = DroneState::kArmed;
