@@ -95,6 +95,27 @@ inline constexpr double kGpsRateHz = 10.0;
 /// Barometer update rate (Hz).
 inline constexpr double kBarometerRateHz = 50.0;
 
+// ─── Wind & Weather ─────────────────────────────────────────────────────────
+
+/// Master switch: when false, no wind forces are applied.
+inline constexpr bool   kWindEnabled          = true;
+
+/// Steady wind direction (X = east, Y = north).
+inline constexpr double kWindDirectionX       = 1.0;
+inline constexpr double kWindDirectionY       = 0.3;
+
+/// Steady wind speed in metres per second.
+inline constexpr double kWindSpeedMs          = 2.0;
+
+/// Maximum gust speed in metres per second.
+inline constexpr double kGustMaxSpeedMs       = 5.0;
+
+/// Average interval between gusts in seconds.
+inline constexpr double kGustIntervalSec      = 8.0;
+
+/// Turbulence intensity (standard deviation of Gaussian noise, m/s).
+inline constexpr double kTurbulenceIntensity  = 0.3;
+
 // ─── Simulation ─────────────────────────────────────────────────────────────
 
 /// Fixed time-step for the simulation loop (seconds).

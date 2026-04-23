@@ -66,6 +66,7 @@ Drone::Drone(Vec3 start_position)
 void Drone::set_velocity(const Vec3& v)    { velocity_    = v; }
 void Drone::set_orientation(const Vec3& o) { orientation_ = o; }
 void Drone::set_state(DroneState s)        { state_       = s; }
+void Drone::set_wind(const Vec3& w)        { wind_velocity_ = w; }
 
 void Drone::adjust_battery(double delta_pct) {
     battery_pct_ += delta_pct;
@@ -76,8 +77,9 @@ void Drone::adjust_battery(double delta_pct) {
 // ── Kinematic update ────────────────────────────────────────────────────────
 
 void Drone::update(double dt) {
-    // Integrate position from velocity.
+    // Integrate position from velocity + wind displacement.
     position_ += velocity_ * dt;
+    position_ += wind_velocity_ * dt;
 
     // Simple battery drain model: drain is proportional to thrust (speed).
     // At full speed the drone drains ~1 % per second; at hover ~0.2 %/s.

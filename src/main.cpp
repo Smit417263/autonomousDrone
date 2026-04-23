@@ -8,10 +8,13 @@
 #include "drone.h"
 #include "drone_config.h"
 #include "flight_controller.h"
+#include "flight_logger.h"
+#include "geofence.h"
 #include "navigation.h"
 #include "obstacle.h"
 #include "sensor.h"
 #include "visualizer.h"
+#include "wind.h"
 
 #include <chrono>
 #include <cstdio>
@@ -30,10 +33,14 @@ static void run_simulation(SharedState& state) {
         // Read the mission configuration that the UI thread prepared.
         std::vector<nav::Waypoint> mission_wps;
         std::vector<obstacle::Obstacle> mission_obs;
+        std::vector<geofence::GeofenceZone> mission_gzones;
+        geofence::GeofenceBounds mission_gbounds;
         {
             std::lock_guard<std::mutex> lk(state.mtx);
             mission_wps = state.waypoints;
             mission_obs = state.obstacles;
+            mission_gzones = state.geofence_zones;
+            mission_gbounds = state.geofence_bounds;
         }
 
         // ── Drone + sensors + controller ────────────────────────────────────
@@ -69,6 +76,14 @@ static void run_simulation(SharedState& state) {
             continue;
         }
 
+        // ── Wind ────────────────────────────────────────────────────────────
+        wind::Wind wind_sim(
+            {config::kWindDirectionX, config::kWindDirectionY, 0.0},
+            config::kWindEnabled ? config::kWindSpeedMs : 0.0,
+            config::kWindEnabled ? config::kGustMaxSpeedMs : 0.0,
+            config::kGustIntervalSec,
+            config::kWindEnabled ? config::kTurbulenceIntensity : 0.0);
+
         // ── Simulation loop ─────────────────────────────────────────────────
         constexpr double dt         = config::kSimTimeStepSec;
         constexpr double max_time   = 600.0;
@@ -80,25 +95,80 @@ static void run_simulation(SharedState& state) {
         double next_update = 0.0;
         double next_trail  = 0.0;
         double next_chart  = 0.0;
+        bool   geofence_rth_triggered = false;
+        const drone::Vec3 home_pos{0.0, 0.0, 0.0};
 
         while (sim_time < max_time && state.keep_running.load()
                && state.sim_started.load()) {
-            fc.update(dt);
-            navigator.update(dt);
+            // Manual vs autonomous control
+            if (state.manual_mode.load()) {
+                drone::Vec3 manual_vel;
+                {
+                    std::lock_guard<std::mutex> lk(state.mtx);
+                    manual_vel = state.manual_velocity;
+                }
+                quad.set_velocity(manual_vel);
+            } else {
+                fc.update(dt);
+                navigator.update(dt);
+            }
+            quad.set_wind(wind_sim.sample(dt));
             quad.update(dt);
+
+            // ── Geofence enforcement ───────────────────────────────────────
+            if (quad.state() != drone::DroneState::kDisarmed &&
+                quad.state() != drone::DroneState::kEmergency) {
+                const auto& pos = quad.position();
+
+                // Check hard breach: inside a no-fly zone or outside bounds
+                const bool inside_nfz = geofence::is_inside_any(mission_gzones, pos);
+                const bool outside_bounds = geofence::is_outside_bounds(mission_gbounds, pos);
+
+                if ((inside_nfz || outside_bounds) && !geofence_rth_triggered) {
+                    // Emergency RTH: fly back to start position
+                    std::puts("  !!! GEOFENCE BREACH – emergency return to home");
+                    geofence_rth_triggered = true;
+                    fc.go_to({home_pos.x, home_pos.y, 10.0});
+                }
+
+                // Soft repulsion: push away from nearby zone boundaries
+                if (!geofence_rth_triggered) {
+                    const auto zone_rep = geofence::geofence_repulsion(mission_gzones, pos);
+                    const auto bounds_rep = geofence::bounds_repulsion(mission_gbounds, pos);
+                    const auto combined = zone_rep + bounds_rep;
+                    if (combined.magnitude() > 0.1) {
+                        // Blend repulsion into the drone velocity
+                        auto vel = quad.velocity();
+                        vel += combined * dt * 5.0;  // Scale for responsiveness
+                        quad.set_velocity(vel);
+                    }
+                }
+            }
 
             // Push latest telemetry
             if (sim_time >= next_update) {
                 auto wp_idx = navigator.current_waypoint_index();
-                std::lock_guard<std::mutex> lk(state.mtx);
-                auto& f        = state.latest;
-                f.position      = quad.position();
-                f.velocity      = quad.velocity();
-                f.battery_pct   = static_cast<float>(quad.battery_pct());
-                f.drone_state   = quad.state();
-                f.mission_state = navigator.mission_state();
-                f.sim_time      = sim_time;
-                f.current_wp    = wp_idx.value_or(0);
+                {
+                    std::lock_guard<std::mutex> lk(state.mtx);
+                    auto& f        = state.latest;
+                    f.position      = quad.position();
+                    f.velocity      = quad.velocity();
+                    f.wind          = quad.wind_velocity();
+                    f.battery_pct   = static_cast<float>(quad.battery_pct());
+                    f.drone_state   = quad.state();
+                    f.mission_state = navigator.mission_state();
+                    f.sim_time      = sim_time;
+                    f.current_wp    = wp_idx.value_or(0);
+                }
+                // Log telemetry (FlightLogger has its own mutex)
+                state.logger->log(
+                    sim_time,
+                    quad.position(),
+                    quad.velocity(),
+                    quad.battery_pct(),
+                    drone::to_string(quad.state()),
+                    nav::to_string(navigator.mission_state()),
+                    wp_idx.value_or(0));
                 next_update += 1.0 / update_hz;
             }
 
@@ -113,6 +183,7 @@ static void run_simulation(SharedState& state) {
                     auto& hf        = entry.frame;
                     hf.position      = quad.position();
                     hf.velocity      = quad.velocity();
+                    hf.wind          = quad.wind_velocity();
                     hf.battery_pct   = static_cast<float>(quad.battery_pct());
                     hf.drone_state   = quad.state();
                     hf.mission_state = navigator.mission_state();

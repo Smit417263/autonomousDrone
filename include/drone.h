@@ -57,14 +57,17 @@ public:
     // ── Accessors ───────────────────────────────────────────────────────
     [[nodiscard]] const Vec3& position()    const { return position_; }
     [[nodiscard]] const Vec3& velocity()    const { return velocity_; }
-    [[nodiscard]] const Vec3& orientation() const { return orientation_; }
-    [[nodiscard]] double      battery_pct() const { return battery_pct_; }
-    [[nodiscard]] DroneState  state()       const { return state_; }
+    [[nodiscard]] const Vec3& orientation()    const { return orientation_; }
+    [[nodiscard]] const Vec3& wind_velocity() const { return wind_velocity_; }
+    [[nodiscard]] double      battery_pct()   const { return battery_pct_; }
+    [[nodiscard]] DroneState  state()         const { return state_; }
 
     // ── Mutators (used by FlightController) ─────────────────────────────
     void set_velocity(const Vec3& v);
     void set_orientation(const Vec3& o);
     void set_state(DroneState s);
+    void set_wind(const Vec3& w);
+
 
     /// Deplete or charge the battery by a delta percentage.
     void adjust_battery(double delta_pct);
@@ -83,8 +86,9 @@ public:
 private:
     Vec3       position_;
     Vec3       velocity_;
-    Vec3       orientation_;   ///< roll, pitch, yaw in radians.
-    double     battery_pct_;   ///< 0 – 100 %.
+    Vec3       orientation_;     ///< roll, pitch, yaw in radians.
+    Vec3       wind_velocity_;  ///< Current wind effect (set externally).
+    double     battery_pct_;    ///< 0 – 100 %.
     DroneState state_;
 };
 

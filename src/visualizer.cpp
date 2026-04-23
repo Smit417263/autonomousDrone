@@ -24,6 +24,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "visualizer.h"
+#include "flight_stats.h"
 #include "fpv_renderer.h"
 #include "scenarios.h"
 
@@ -41,11 +42,14 @@ struct RenderSnap {
     std::vector<drone::Vec3> trail;
     std::vector<nav::Waypoint>      waypoints;
     std::vector<obstacle::Obstacle> obstacles;
+    std::vector<geofence::GeofenceZone> geofence_zones;
+    geofence::GeofenceBounds geofence_bounds{};
     std::vector<float>       battery_history;
     std::vector<float>       altitude_history;
     std::vector<SharedState::HistoryEntry> history;
     bool                     sim_done    = false;
     bool                     sim_started = false;
+    bool                     manual_mode = false;
 };
 
 RenderSnap take_snapshot(SharedState& state) {
@@ -55,11 +59,14 @@ RenderSnap take_snapshot(SharedState& state) {
     s.trail            = state.trail;
     s.waypoints        = state.waypoints;
     s.obstacles        = state.obstacles;
+    s.geofence_zones   = state.geofence_zones;
+    s.geofence_bounds  = state.geofence_bounds;
     s.battery_history  = state.battery_history;
     s.altitude_history = state.altitude_history;
     s.history          = state.history;
     s.sim_done         = state.sim_done.load();
     s.sim_started      = state.sim_started.load();
+    s.manual_mode      = state.manual_mode.load();
     return s;
 }
 
@@ -80,6 +87,8 @@ struct MapXform {
 
 MapXform make_xform(const std::vector<nav::Waypoint>& wps,
                     const std::vector<obstacle::Obstacle>& obs,
+                    const std::vector<geofence::GeofenceZone>& gzones,
+                    const geofence::GeofenceBounds& gbounds,
                     ImVec2 origin, ImVec2 size) {
     float mn_x = 0.f, mx_x = 1.f, mn_y = 0.f, mx_y = 1.f;
     for (const auto& w : wps) {
@@ -95,6 +104,18 @@ MapXform make_xform(const std::vector<nav::Waypoint>& wps,
         mn_y = std::min(mn_y, (float)o.center.y - r);
         mx_y = std::max(mx_y, (float)o.center.y + r);
     }
+    for (const auto& gz : gzones) {
+        float r = (float)gz.radius;
+        mn_x = std::min(mn_x, (float)gz.center.x - r);
+        mx_x = std::max(mx_x, (float)gz.center.x + r);
+        mn_y = std::min(mn_y, (float)gz.center.y - r);
+        mx_y = std::max(mx_y, (float)gz.center.y + r);
+    }
+    // Include geofence bounds in the view.
+    mn_x = std::min(mn_x, (float)gbounds.min_x);
+    mx_x = std::max(mx_x, (float)gbounds.max_x);
+    mn_y = std::min(mn_y, (float)gbounds.min_y);
+    mx_y = std::max(mx_y, (float)gbounds.max_y);
     float margin = std::max(mx_x - mn_x, mx_y - mn_y) * 0.10f + 1.f;
     mn_x -= margin; mn_y -= margin;
     mx_x += margin; mx_y += margin;
@@ -121,8 +142,9 @@ void draw_map(const RenderSnap& s, std::size_t trail_count,
                 IM_COL32(90, 110, 170, 200),
                 "TOP-DOWN VIEW  (X = east   Y = north)");
 
-    if (s.waypoints.empty() && s.obstacles.empty()) return;
-    const MapXform t = make_xform(s.waypoints, s.obstacles, origin, size);
+    if (s.waypoints.empty() && s.obstacles.empty() && s.geofence_zones.empty()) return;
+    const MapXform t = make_xform(s.waypoints, s.obstacles, s.geofence_zones,
+                                  s.geofence_bounds, origin, size);
 
     // Grid
     {
@@ -153,6 +175,81 @@ void draw_map(const RenderSnap& s, std::size_t trail_count,
             dl->AddText({c.x + pr + 4.f, c.y - 7.f},
                         IM_COL32(255, 150, 100, 200),
                         obs.label.c_str());
+    }
+
+    // Geofence boundary rectangle (yellow dashed outline)
+    {
+        const ImVec2 bl = t.w2c((float)s.geofence_bounds.min_x, (float)s.geofence_bounds.min_y);
+        const ImVec2 br_pt = t.w2c((float)s.geofence_bounds.max_x, (float)s.geofence_bounds.min_y);
+        const ImVec2 tr = t.w2c((float)s.geofence_bounds.max_x, (float)s.geofence_bounds.max_y);
+        const ImVec2 tl = t.w2c((float)s.geofence_bounds.min_x, (float)s.geofence_bounds.max_y);
+        const ImU32 ycol = IM_COL32(255, 220, 0, 160);
+        // Draw dashed rectangle by breaking each edge into segments.
+        auto draw_dashed = [&](ImVec2 a, ImVec2 b) {
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            const float dash = 8.f;
+            const float gap = 5.f;
+            const float step = dash + gap;
+            const int segs = (len > 0.f) ? (int)(len / step) : 0;
+            for (int j = 0; j < segs; ++j) {
+                float t0 = (float)j * step / len;
+                float t1 = std::min(((float)j * step + dash) / len, 1.f);
+                ImVec2 p0 = {a.x + dx * t0, a.y + dy * t0};
+                ImVec2 p1 = {a.x + dx * t1, a.y + dy * t1};
+                dl->AddLine(p0, p1, ycol, 1.5f);
+            }
+        };
+        draw_dashed(bl, br_pt);
+        draw_dashed(br_pt, tr);
+        draw_dashed(tr, tl);
+        draw_dashed(tl, bl);
+        dl->AddText({tl.x + 4.f, tl.y + 4.f}, ycol, "BOUNDS");
+    }
+
+    // Geofence no-fly zones (semi-transparent red circles with diagonal lines)
+    for (const auto& gz : s.geofence_zones) {
+        const ImVec2 c = t.w2c((float)gz.center.x, (float)gz.center.y);
+        const float r = (float)gz.radius * t.sx;
+        const float det_r = r * 2.0f;  // detection zone
+
+        // Detection zone (faint)
+        dl->AddCircle(c, det_r, IM_COL32(255, 60, 60, 40), 0, 1.0f);
+
+        // Semi-transparent red fill
+        dl->AddCircleFilled(c, r, IM_COL32(200, 30, 30, 60));
+
+        // Dashed circle outline
+        {
+            const int nseg = 36;
+            const ImU32 rcol = IM_COL32(255, 50, 50, 200);
+            for (int j = 0; j < nseg; j += 2) {
+                float a0 = 2.f * 3.14159265f * (float)j / (float)nseg;
+                float a1 = 2.f * 3.14159265f * (float)(j + 1) / (float)nseg;
+                ImVec2 p0 = {c.x + r * std::cos(a0), c.y + r * std::sin(a0)};
+                ImVec2 p1 = {c.x + r * std::cos(a1), c.y + r * std::sin(a1)};
+                dl->AddLine(p0, p1, rcol, 2.0f);
+            }
+        }
+
+        // Diagonal lines (hatching) inside the circle
+        {
+            const ImU32 hcol = IM_COL32(255, 50, 50, 50);
+            const float step = std::max(r * 0.3f, 4.f);
+            for (float d = -r; d <= r; d += step) {
+                // Vertical slice at offset d from center
+                float half = std::sqrt(std::max(r * r - d * d, 0.f));
+                ImVec2 p0 = {c.x + d, c.y - half};
+                ImVec2 p1 = {c.x + d + half, c.y + half * 0.5f};
+                dl->AddLine(p0, p1, hcol, 1.0f);
+            }
+        }
+
+        // Label
+        const char* lbl = gz.label.empty() ? "NO FLY" : gz.label.c_str();
+        dl->AddText({c.x - r * 0.4f, c.y - 7.f},
+                    IM_COL32(255, 80, 80, 220), lbl);
     }
 
     // Planned path lines
@@ -205,6 +302,293 @@ void draw_map(const RenderSnap& s, std::size_t trail_count,
                               {c.x - r*0.6f, c.y + r*0.55f},
                               {c.x + r*0.6f, c.y + r*0.55f},
                               IM_COL32(255, 255, 255, 210), 1.5f);
+    }
+}
+
+// ── HUD overlay drawn on top of the FPV image ──────────────────────────────
+void draw_hud(const TelemetryFrame& frame,
+              const std::vector<nav::Waypoint>& waypoints,
+              ImVec2 img_min, ImVec2 img_size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const float w = img_size.x;
+    const float h = img_size.y;
+    const float ox = img_min.x;
+    const float oy = img_min.y;
+
+    // Skip if area is too small
+    if (w < 80.f || h < 80.f) return;
+
+    // Common colors
+    const ImU32 kHudGreen  = IM_COL32(0, 230, 120, 220);
+    const ImU32 kHudCyan   = IM_COL32(0, 210, 255, 200);
+    const ImU32 kHudBg     = IM_COL32(0, 0, 0, 120);
+    const ImU32 kHudWhite  = IM_COL32(220, 230, 240, 220);
+    const ImU32 kHudYellow = IM_COL32(255, 220, 0, 220);
+
+    const float alt   = static_cast<float>(frame.position.z);
+    const float vx    = static_cast<float>(frame.velocity.x);
+    const float vy    = static_cast<float>(frame.velocity.y);
+    const float vz    = static_cast<float>(frame.velocity.z);
+    const float hspd  = std::sqrt(vx * vx + vy * vy);
+    const float spd3d = std::sqrt(vx * vx + vy * vy + vz * vz);
+
+    // ── 1. Altitude bar (left side) ────────────────────────────────────
+    {
+        const float bar_x = ox + 12.f;
+        const float bar_top = oy + h * 0.18f;
+        const float bar_bot = oy + h * 0.82f;
+        const float bar_h = bar_bot - bar_top;
+        const float bar_w = 6.f;
+
+        // Background
+        dl->AddRectFilled({bar_x - 4.f, bar_top - 4.f},
+                          {bar_x + bar_w + 38.f, bar_bot + 4.f}, kHudBg, 3.f);
+
+        // Bar outline
+        dl->AddRect({bar_x, bar_top}, {bar_x + bar_w, bar_bot},
+                    kHudCyan, 0.f, 0, 1.f);
+
+        // Tick marks every 5m; show range centered on current alt
+        const float range = 40.f;  // +/- 20m visible
+        const float alt_top = alt + range * 0.5f;
+        const float alt_bot = alt - range * 0.5f;
+        const int tick_start = static_cast<int>(std::floor(alt_bot / 5.f)) * 5;
+        const int tick_end   = static_cast<int>(std::ceil(alt_top / 5.f)) * 5;
+
+        for (int t = tick_start; t <= tick_end; t += 5) {
+            float frac = (static_cast<float>(t) - alt_bot) / range;
+            float ty = bar_bot - frac * bar_h;
+            if (ty < bar_top || ty > bar_bot) continue;
+            dl->AddLine({bar_x + bar_w, ty}, {bar_x + bar_w + 6.f, ty},
+                        kHudCyan, 1.f);
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%d", t);
+            dl->AddText({bar_x + bar_w + 9.f, ty - 5.f}, kHudCyan, buf);
+        }
+
+        // Current altitude pointer (center)
+        float cy = bar_top + bar_h * 0.5f;
+        dl->AddTriangleFilled(
+            {bar_x + bar_w + 1.f, cy},
+            {bar_x + bar_w + 7.f, cy - 5.f},
+            {bar_x + bar_w + 7.f, cy + 5.f},
+            kHudGreen);
+
+        // Label
+        dl->AddText({bar_x - 2.f, bar_top - 16.f}, kHudCyan, "ALT m");
+    }
+
+    // ── 2. Speed bar (right side) ──────────────────────────────────────
+    {
+        const float bar_x = ox + w - 18.f;
+        const float bar_top = oy + h * 0.18f;
+        const float bar_bot = oy + h * 0.82f;
+        const float bar_h = bar_bot - bar_top;
+        const float bar_w = 6.f;
+
+        // Background
+        dl->AddRectFilled({bar_x - 42.f, bar_top - 4.f},
+                          {bar_x + bar_w + 4.f, bar_bot + 4.f}, kHudBg, 3.f);
+
+        // Bar outline
+        dl->AddRect({bar_x, bar_top}, {bar_x + bar_w, bar_bot},
+                    kHudCyan, 0.f, 0, 1.f);
+
+        // Ticks: range 0..max(spd*2, 10)
+        const float max_spd = std::max(spd3d * 2.f, 10.f);
+        const float spd_top = hspd + max_spd * 0.5f;
+        const float spd_bot = std::max(hspd - max_spd * 0.5f, 0.f);
+        const float vis_range = spd_top - spd_bot;
+        const int tick_step = (max_spd > 20.f) ? 5 : 2;
+        const int ts = (static_cast<int>(std::floor(spd_bot)) / tick_step) * tick_step;
+        const int te = static_cast<int>(std::ceil(spd_top));
+
+        for (int t = ts; t <= te; t += tick_step) {
+            if (t < 0) continue;
+            float frac = (vis_range > 0.f) ? (static_cast<float>(t) - spd_bot) / vis_range : 0.f;
+            float ty = bar_bot - frac * bar_h;
+            if (ty < bar_top || ty > bar_bot) continue;
+            dl->AddLine({bar_x - 6.f, ty}, {bar_x, ty}, kHudCyan, 1.f);
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "%d", t);
+            dl->AddText({bar_x - 30.f, ty - 5.f}, kHudCyan, buf);
+        }
+
+        // Current speed pointer
+        float cy = bar_top + bar_h * 0.5f;
+        dl->AddTriangleFilled(
+            {bar_x - 1.f, cy},
+            {bar_x - 7.f, cy - 5.f},
+            {bar_x - 7.f, cy + 5.f},
+            kHudGreen);
+
+        // Label
+        dl->AddText({bar_x - 24.f, bar_top - 16.f}, kHudCyan, "SPD m/s");
+    }
+
+    // ── 3. Heading indicator (top center) ──────────────────────────────
+    {
+        const float ribbon_w = std::min(w * 0.45f, 200.f);
+        const float ribbon_h = 20.f;
+        const float rx = ox + (w - ribbon_w) * 0.5f;
+        const float ry = oy + 8.f;
+
+        dl->AddRectFilled({rx, ry}, {rx + ribbon_w, ry + ribbon_h}, kHudBg, 3.f);
+
+        // Heading from velocity (degrees, 0=N, 90=E)
+        float heading_deg = 0.f;
+        if (vx * vx + vy * vy > 0.01f) {
+            heading_deg = std::atan2(vx, vy) * (180.f / 3.14159265f);
+            if (heading_deg < 0.f) heading_deg += 360.f;
+        }
+
+        // Compass labels
+        static const char* dirs[] = {"N","NE","E","SE","S","SW","W","NW"};
+        static const float dir_angles[] = {0.f,45.f,90.f,135.f,180.f,225.f,270.f,315.f};
+
+        for (int i = 0; i < 8; ++i) {
+            float diff = dir_angles[i] - heading_deg;
+            // Wrap to [-180, 180]
+            while (diff > 180.f) diff -= 360.f;
+            while (diff < -180.f) diff += 360.f;
+
+            float px = rx + ribbon_w * 0.5f + diff * (ribbon_w / 120.f);
+            if (px < rx + 4.f || px > rx + ribbon_w - 20.f) continue;
+            ImU32 col = (i == 0) ? kHudYellow : kHudCyan;  // N in yellow
+            dl->AddText({px, ry + 3.f}, col, dirs[i]);
+        }
+
+        // Center tick mark
+        float cx = rx + ribbon_w * 0.5f;
+        dl->AddTriangleFilled(
+            {cx, ry + ribbon_h},
+            {cx - 4.f, ry + ribbon_h + 5.f},
+            {cx + 4.f, ry + ribbon_h + 5.f},
+            kHudGreen);
+
+        // Numeric heading
+        char hbuf[16];
+        std::snprintf(hbuf, sizeof(hbuf), "%03.0f", static_cast<double>(heading_deg));
+        dl->AddText({cx - 10.f, ry + ribbon_h + 6.f}, kHudGreen, hbuf);
+    }
+
+    // ── 4. Battery indicator (top-right corner) ────────────────────────
+    {
+        const float bat = frame.battery_pct;
+        const float bx = ox + w - 80.f;
+        const float by = oy + 8.f;
+        const float bw = 68.f;
+        const float bh = 18.f;
+
+        dl->AddRectFilled({bx, by}, {bx + bw, by + bh}, kHudBg, 3.f);
+
+        ImU32 bat_color;
+        if (bat > 50.f) bat_color = IM_COL32(30, 210, 80, 220);
+        else if (bat > 20.f) bat_color = IM_COL32(240, 190, 30, 220);
+        else bat_color = IM_COL32(230, 50, 40, 220);
+
+        // Fill bar
+        const float fill_w = (bw - 4.f) * std::max(bat, 0.f) / 100.f;
+        dl->AddRectFilled({bx + 2.f, by + 2.f},
+                          {bx + 2.f + fill_w, by + bh - 2.f},
+                          bat_color, 2.f);
+        dl->AddRect({bx, by}, {bx + bw, by + bh},
+                    kHudCyan, 3.f, 0, 1.f);
+
+        // Battery terminal nub
+        dl->AddRectFilled({bx + bw, by + 5.f},
+                          {bx + bw + 3.f, by + bh - 5.f}, kHudCyan);
+
+        // Percentage text
+        char bbuf[16];
+        std::snprintf(bbuf, sizeof(bbuf), "%.0f%%", static_cast<double>(bat));
+        dl->AddText({bx + 6.f, by + 2.f}, kHudWhite, bbuf);
+    }
+
+    // ── 5. Waypoint info (bottom-center) ───────────────────────────────
+    {
+        const float info_y = oy + h - 28.f;
+        const float max_info_w = std::min(w * 0.6f, 280.f);
+        const float info_x = ox + (w - max_info_w) * 0.5f;
+
+        char wp_buf[128];
+        if (!waypoints.empty() && frame.current_wp < waypoints.size()) {
+            const auto& wp = waypoints[frame.current_wp];
+            const float dx = static_cast<float>(wp.position.x - frame.position.x);
+            const float dy = static_cast<float>(wp.position.y - frame.position.y);
+            const float dz = static_cast<float>(wp.position.z - frame.position.z);
+            const float dist = std::sqrt(dx*dx + dy*dy + dz*dz);
+            std::snprintf(wp_buf, sizeof(wp_buf), "WP%zu %s  %.0f m",
+                          frame.current_wp,
+                          wp.label.empty() ? "" : wp.label.c_str(),
+                          static_cast<double>(dist));
+        } else {
+            std::snprintf(wp_buf, sizeof(wp_buf), "NO WAYPOINT");
+        }
+
+        ImVec2 text_sz = ImGui::CalcTextSize(wp_buf);
+        float tx = ox + (w - text_sz.x) * 0.5f;
+
+        dl->AddRectFilled({tx - 6.f, info_y - 2.f},
+                          {tx + text_sz.x + 6.f, info_y + text_sz.y + 2.f},
+                          kHudBg, 3.f);
+        dl->AddText({tx, info_y}, kHudGreen, wp_buf);
+    }
+
+    // ── 6. Crosshair (center) ──────────────────────────────────────────
+    {
+        const float cx = ox + w * 0.5f;
+        const float cy = oy + h * 0.5f;
+        const float sz = 12.f;
+        const float gap = 4.f;
+
+        dl->AddLine({cx - sz, cy}, {cx - gap, cy}, kHudGreen, 1.5f);
+        dl->AddLine({cx + gap, cy}, {cx + sz, cy}, kHudGreen, 1.5f);
+        dl->AddLine({cx, cy - sz}, {cx, cy - gap}, kHudGreen, 1.5f);
+        dl->AddLine({cx, cy + gap}, {cx, cy + sz}, kHudGreen, 1.5f);
+        dl->AddCircle({cx, cy}, 2.f, kHudGreen, 0, 1.5f);
+    }
+
+    // ── 7. Flight mode (top-left) ──────────────────────────────────────
+    {
+        const char* mode_str = nullptr;
+        ImU32 mode_color = kHudGreen;
+
+        switch (frame.mission_state) {
+            case nav::MissionState::kTakingOff:
+                mode_str = "TAKEOFF"; mode_color = kHudYellow; break;
+            case nav::MissionState::kNavigating:
+                mode_str = "NAV"; break;
+            case nav::MissionState::kLoitering:
+                mode_str = "LOITER"; mode_color = kHudCyan; break;
+            case nav::MissionState::kReturningHome:
+                mode_str = "RTH"; mode_color = kHudYellow; break;
+            case nav::MissionState::kLanding:
+                mode_str = "LANDING"; mode_color = kHudYellow; break;
+            case nav::MissionState::kComplete:
+                mode_str = "COMPLETE"; break;
+            case nav::MissionState::kAborted:
+                mode_str = "ABORT"; mode_color = IM_COL32(230, 50, 40, 220); break;
+            case nav::MissionState::kIdle:
+                mode_str = "IDLE"; mode_color = kHudWhite; break;
+        }
+
+        if (mode_str) {
+            // If drone is in emergency, override
+            if (frame.drone_state == drone::DroneState::kEmergency) {
+                mode_str = "EMERGENCY";
+                mode_color = IM_COL32(230, 50, 40, 255);
+            }
+
+            ImVec2 tsz = ImGui::CalcTextSize(mode_str);
+            const float mx = ox + 10.f;
+            const float my = oy + 8.f;
+            dl->AddRectFilled({mx - 3.f, my - 2.f},
+                              {mx + tsz.x + 5.f, my + tsz.y + 2.f},
+                              kHudBg, 3.f);
+            dl->AddText({mx, my}, mode_color, mode_str);
+        }
     }
 }
 
@@ -383,11 +767,67 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
     ImGui::Separator();
     ImGui::Spacing();
 
+    // ── Geofence zone list ─────────────────────────────────────────────────
+    ImGui::TextDisabled("GEOFENCE (%zu zones)", snap.geofence_zones.size());
+    for (std::size_t i = 0; i < snap.geofence_zones.size(); ++i) {
+        const auto& gz = snap.geofence_zones[i];
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.3f, 0.3f, 1.f));
+        ImGui::Text("  %zu  (%.0f, %.0f)  r=%.1f  %s",
+                     i, gz.center.x, gz.center.y, gz.radius,
+                     gz.label.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    ImGui::Spacing();
+
+    // ── Add Geofence Zone ──────────────────────────────────────────────────
+    ImGui::TextDisabled("ADD NO-FLY ZONE");
+    static float gf_x = 0.f, gf_y = 0.f, gf_r = 15.f;
+    static char  gf_label[64] = "NO FLY";
+
+    ImGui::PushItemWidth(60.f);
+    ImGui::InputFloat("X##gf", &gf_x, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("Y##gf", &gf_y, 0, 0, "%.0f");
+    ImGui::SameLine();
+    ImGui::InputFloat("R##gf", &gf_r, 0, 0, "%.1f");
+    ImGui::PopItemWidth();
+
+    ImGui::PushItemWidth(120.f);
+    ImGui::InputText("Label##gf", gf_label, sizeof(gf_label));
+    ImGui::PopItemWidth();
+
+    if (ImGui::Button("Add No-Fly Zone")) {
+        geofence::GeofenceZone gz;
+        gz.center = {(double)gf_x, (double)gf_y, 0.0};
+        gz.radius = (double)gf_r;
+        gz.label = gf_label;
+
+        std::lock_guard<std::mutex> lk(state.mtx);
+        state.geofence_zones.push_back(gz);
+        combo_idx = 0;
+        state.selected_scenario.store(-1);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Remove Last##gf") && !snap.geofence_zones.empty()) {
+        std::lock_guard<std::mutex> lk(state.mtx);
+        if (!state.geofence_zones.empty()) {
+            state.geofence_zones.pop_back();
+        }
+        combo_idx = 0;
+        state.selected_scenario.store(-1);
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
     // ── Clear All ───────────────────────────────────────────────────────────
     if (ImGui::Button("Clear All")) {
         std::lock_guard<std::mutex> lk(state.mtx);
         state.waypoints.clear();
         state.obstacles.clear();
+        state.geofence_zones.clear();
         combo_idx = 0;
         state.selected_scenario.store(-1);
     }
@@ -422,7 +862,8 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
 }
 
 // ── Full UI frame ─────────────────────────────────────────────────────────────
-void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
+void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
+                  GLFWwindow* glfw_win) {
     ImGuiIO& io = ImGui::GetIO();
 
     const bool in_setup = !s.sim_started && !s.sim_done;
@@ -487,6 +928,12 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.9f, 0.9f, 0.25f, 1.f));
             ImGui::Text("RUNNING");
+            ImGui::PopStyleColor();
+        }
+        if (s.manual_mode) {
+            ImGui::SameLine(0.f, 20.f);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.1f, 1.f));
+            ImGui::Text("MANUAL CONTROL");
             ImGui::PopStyleColor();
         }
     }
@@ -589,6 +1036,15 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
             ImGui::Text("  |v|  %7.2f", spd);
 
             ImGui::Spacing();
+            ImGui::TextDisabled("WIND (m/s)");
+            {
+                const auto& w = disp_frame->wind;
+                const double wspd = std::sqrt(w.x*w.x + w.y*w.y);
+                ImGui::Text("  Wx %+7.2f  Wy %+7.2f", w.x, w.y);
+                ImGui::Text("  |w|  %5.2f", wspd);
+            }
+
+            ImGui::Spacing();
             ImGui::TextDisabled("BATTERY");
             const float bat = disp_frame->battery_pct;
             ImGui::PushStyleColor(ImGuiCol_PlotHistogram, bat_col(bat));
@@ -602,6 +1058,63 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
                         drone::to_string(disp_frame->drone_state).c_str());
             ImGui::Text("  Mission  %s",
                         nav::to_string(disp_frame->mission_state).c_str());
+
+            // -- Manual / Auto toggle --
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            {
+                bool is_manual = s.manual_mode;
+                if (is_manual) {
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                          ImVec4(0.85f, 0.35f, 0.10f, 1.f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                          ImVec4(0.95f, 0.45f, 0.15f, 1.f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                                          ImVec4(0.70f, 0.25f, 0.08f, 1.f));
+                } else {
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                          ImVec4(0.15f, 0.50f, 0.25f, 1.f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                          ImVec4(0.20f, 0.60f, 0.30f, 1.f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                                          ImVec4(0.10f, 0.40f, 0.20f, 1.f));
+                }
+                const char* btn_label = is_manual ? "MANUAL" : "AUTO";
+                float mode_btn_w = ImGui::GetContentRegionAvail().x;
+                if (ImGui::Button(btn_label, {mode_btn_w, 28.f})) {
+                    state.manual_mode.store(!is_manual);
+                }
+                ImGui::PopStyleColor(3);
+                if (is_manual) {
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("MANUAL KEY BINDINGS");
+                    ImGui::Text("  W / S       = Fwd / Back  (Y)");
+                    ImGui::Text("  A / D       = Left / Right (X)");
+                    ImGui::Text("  Up / Down   = Ascend / Descend");
+                    constexpr double kManualSpeed = 5.0;
+                    drone::Vec3 mv{};
+                    if (glfwGetKey(glfw_win, GLFW_KEY_W) == GLFW_PRESS)
+                        mv.y += kManualSpeed;
+                    if (glfwGetKey(glfw_win, GLFW_KEY_S) == GLFW_PRESS)
+                        mv.y -= kManualSpeed;
+                    if (glfwGetKey(glfw_win, GLFW_KEY_D) == GLFW_PRESS)
+                        mv.x += kManualSpeed;
+                    if (glfwGetKey(glfw_win, GLFW_KEY_A) == GLFW_PRESS)
+                        mv.x -= kManualSpeed;
+                    if (glfwGetKey(glfw_win, GLFW_KEY_UP) == GLFW_PRESS)
+                        mv.z += kManualSpeed;
+                    if (glfwGetKey(glfw_win, GLFW_KEY_DOWN) == GLFW_PRESS)
+                        mv.z -= kManualSpeed;
+                    {
+                        std::lock_guard<std::mutex> lk(state.mtx);
+                        state.manual_velocity = mv;
+                    }
+                    ImGui::Spacing();
+                    ImGui::Text("  Vel: (%+.0f, %+.0f, %+.0f)",
+                                mv.x, mv.y, mv.z);
+                }
+            }
 
             ImGui::Spacing();
             ImGui::Separator();
@@ -666,6 +1179,104 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
                 ImGui::PopStyleColor();
             }
 
+            // ── Flight Statistics (shown when mission completes) ──────────
+            if (s.sim_done && !s.history.empty()) {
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                const FlightStats fs = compute_stats(
+                    s.trail, s.history, s.waypoints.size());
+
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                                      ImVec4(0.3f, 0.9f, 0.95f, 1.f));
+                ImGui::Text("FLIGHT STATISTICS");
+                ImGui::PopStyleColor();
+                ImGui::Spacing();
+
+                ImGui::Text("  Distance:     %7.1f m",  fs.total_distance_m);
+                ImGui::Text("  Max altitude: %7.1f m",  fs.max_altitude_m);
+
+                // Max speed – green <10, yellow <20, red >=20
+                {
+                    ImVec4 col = (fs.max_speed_ms < 10.0)
+                                     ? ImVec4(0.3f, 0.9f, 0.3f, 1.f)
+                                 : (fs.max_speed_ms < 20.0)
+                                     ? ImVec4(1.0f, 0.85f, 0.2f, 1.f)
+                                     : ImVec4(0.95f, 0.3f, 0.3f, 1.f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    ImGui::Text("  Max speed:    %7.1f m/s", fs.max_speed_ms);
+                    ImGui::PopStyleColor();
+                }
+
+                ImGui::Text("  Avg speed:    %7.1f m/s", fs.avg_speed_ms);
+                ImGui::Text("  Flight time:  %7.1f s",   fs.flight_time_sec);
+
+                // Battery used – green <30, yellow <60, red >=60
+                {
+                    ImVec4 col = (fs.battery_used_pct < 30.0)
+                                     ? ImVec4(0.3f, 0.9f, 0.3f, 1.f)
+                                 : (fs.battery_used_pct < 60.0)
+                                     ? ImVec4(1.0f, 0.85f, 0.2f, 1.f)
+                                     : ImVec4(0.95f, 0.3f, 0.3f, 1.f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    ImGui::Text("  Battery used: %7.1f %%", fs.battery_used_pct);
+                    ImGui::PopStyleColor();
+                }
+
+                // Efficiency – green >8, yellow >4, red <=4
+                {
+                    ImVec4 col = (fs.efficiency > 8.0)
+                                     ? ImVec4(0.3f, 0.9f, 0.3f, 1.f)
+                                 : (fs.efficiency > 4.0)
+                                     ? ImVec4(1.0f, 0.85f, 0.2f, 1.f)
+                                     : ImVec4(0.95f, 0.3f, 0.3f, 1.f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    ImGui::Text("  Efficiency:   %7.1f m/%%", fs.efficiency);
+                    ImGui::PopStyleColor();
+                }
+
+                ImGui::Text("  Max wind:     %7.1f m/s", fs.max_wind_speed_ms);
+
+                // Waypoints – green if all reached, yellow if partial, red if none
+                {
+                    ImVec4 col = (fs.waypoints_reached == fs.total_waypoints && fs.total_waypoints > 0)
+                                     ? ImVec4(0.3f, 0.9f, 0.3f, 1.f)
+                                 : (fs.waypoints_reached > 0)
+                                     ? ImVec4(1.0f, 0.85f, 0.2f, 1.f)
+                                     : ImVec4(0.95f, 0.3f, 0.3f, 1.f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    ImGui::Text("  Waypoints:    %zu/%zu completed",
+                                fs.waypoints_reached, fs.total_waypoints);
+                    ImGui::PopStyleColor();
+                }
+
+                // ── Performance grade ──────────────────────────────────────
+                ImGui::Spacing();
+                const char* grade = "D";
+                ImVec4 grade_col = ImVec4(0.95f, 0.3f, 0.3f, 1.f);
+
+                const double wp_ratio = (fs.total_waypoints > 0)
+                    ? static_cast<double>(fs.waypoints_reached) /
+                      static_cast<double>(fs.total_waypoints)
+                    : 0.0;
+
+                if (wp_ratio >= 1.0 && fs.efficiency >= 8.0) {
+                    grade = "A";
+                    grade_col = ImVec4(0.3f, 0.95f, 0.3f, 1.f);
+                } else if (wp_ratio >= 0.75 && fs.efficiency >= 4.0) {
+                    grade = "B";
+                    grade_col = ImVec4(0.6f, 0.9f, 0.3f, 1.f);
+                } else if (wp_ratio >= 0.5 || fs.efficiency >= 2.0) {
+                    grade = "C";
+                    grade_col = ImVec4(1.0f, 0.85f, 0.2f, 1.f);
+                }
+
+                ImGui::PushStyleColor(ImGuiCol_Text, grade_col);
+                ImGui::Text("  Grade:  %s", grade);
+                ImGui::PopStyleColor();
+            }
+
             // ── Reset button ───────────────────────────────────────────────
             ImGui::Spacing();
             ImGui::Separator();
@@ -686,6 +1297,7 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
                 if (ImGui::Button("RESET  (back to setup)", {btn_w, 36.f})) {
                     state.sim_started.store(false);
                     state.sim_done.store(false);
+                    state.manual_mode.store(false);
                     std::lock_guard<std::mutex> lk(state.mtx);
                     state.trail.clear();
                     state.history.clear();
@@ -698,6 +1310,7 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv) {
                 if (ImGui::SmallButton("Reset")) {
                     state.sim_started.store(false);
                     state.sim_done.store(false);
+                    state.manual_mode.store(false);
                     std::lock_guard<std::mutex> lk(state.mtx);
                     state.trail.clear();
                     state.history.clear();
@@ -804,7 +1417,7 @@ void run_visualizer(SharedState& state) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        render_frame(snap, state, fpv);
+        render_frame(snap, state, fpv, win);
         ImGui::Render();
 
         int fb_w, fb_h;
