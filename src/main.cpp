@@ -7,6 +7,7 @@
 
 #include "drone.h"
 #include "drone_config.h"
+#include "failure_injection.h"
 #include "flight_controller.h"
 #include "flight_logger.h"
 #include "geofence.h"
@@ -128,8 +129,8 @@ static void run_simulation(SharedState& state) {
         std::unique_ptr<swarm::Swarm> swarm_ptr;
         if (is_swarm) {
             int sc = state.swarm_count.load();
-            auto form = static_cast<swarm::Formation>(state.swarm_formation.load());
-            auto sw = swarm::Swarm::create(sc, form, mission_wps, mission_obs);
+            auto strat = static_cast<swarm::SwarmStrategy>(state.swarm_formation.load());
+            auto sw = swarm::Swarm::create(sc, strat, mission_wps, mission_obs);
             if (!sw.start_all()) {
                 std::fputs("[error] Failed to start swarm mission.\n", stderr);
                 state.sim_started.store(false);
@@ -155,14 +156,27 @@ static void run_simulation(SharedState& state) {
         std::unique_ptr<control::FlightController> solo_fc;
         std::unique_ptr<nav::Navigator>           solo_nav;
 
+        // ── Failure injection ────────────────────────────────────────────────
+        failure::FailureManager failure_mgr;
+        {
+            std::lock_guard<std::mutex> lk(state.mtx);
+            for (const auto& ev : state.scheduled_failures)
+                failure_mgr.add_failure(ev);
+        }
+
+        unsigned seed = state.sim_seed.load();
+
         if (!is_swarm) {
             solo_quad = std::make_unique<drone::Drone>(drone::Vec3{0.0, 0.0, 0.0});
-            solo_imu  = std::make_unique<sensor::MockImu>(*solo_quad);
-            solo_gps  = std::make_unique<sensor::MockGps>(*solo_quad);
-            solo_baro = std::make_unique<sensor::MockBarometer>(*solo_quad);
+            solo_imu  = std::make_unique<sensor::MockImu>(*solo_quad, 0.1, 0.01, seed);
+            solo_gps  = std::make_unique<sensor::MockGps>(*solo_quad, 0.5,
+                            seed != 0 ? seed + 1 : 0u);
+            solo_baro = std::make_unique<sensor::MockBarometer>(*solo_quad, 0.3,
+                            seed != 0 ? seed + 2 : 0u);
             solo_fc   = std::make_unique<control::FlightController>(
                             *solo_quad, *solo_imu, *solo_gps, *solo_baro);
             if (!mission_obs.empty()) solo_fc->set_obstacles(mission_obs);
+            solo_fc->set_failure_manager(&failure_mgr);
 
             solo_nav = std::make_unique<nav::Navigator>(*solo_fc, *solo_quad);
             for (const auto& wp : mission_wps)
@@ -182,11 +196,6 @@ static void run_simulation(SharedState& state) {
             }
         }
 
-        // Convenience references for the solo path (only valid when !is_swarm)
-        auto& quad      = *solo_quad;
-        auto& fc        = *solo_fc;
-        auto& navigator = *solo_nav;
-
         // ── Simulation loop ─────────────────────────────────────────────────
         while (sim_time < max_time && state.keep_running.load()
                && state.sim_started.load()) {
@@ -204,13 +213,18 @@ static void run_simulation(SharedState& state) {
                     for (std::size_t di = 0; di < swarm_ptr->size(); ++di) {
                         const auto& m = swarm_ptr->member(di);
                         auto& sf = state.swarm_latest[di];
-                        sf.position    = m.quad->position();
-                        sf.velocity    = m.quad->velocity();
-                        sf.wind        = m.quad->wind_velocity();
-                        sf.battery_pct = static_cast<float>(m.quad->battery_pct());
-                        sf.drone_state = m.quad->state();
-                        sf.mission_state = m.navigator->mission_state();
-                        sf.sim_time    = sim_time;
+                        sf.position          = m.quad->position();
+                        sf.velocity          = m.quad->velocity();
+                        sf.wind              = m.quad->wind_velocity();
+                        sf.battery_pct       = static_cast<float>(m.quad->battery_pct());
+                        sf.battery_voltage   = static_cast<float>(m.quad->battery_model().voltage());
+                        sf.battery_temp_c    = static_cast<float>(m.quad->battery_model().temperature_c());
+                        sf.battery_current_a = static_cast<float>(m.quad->battery_model().current_amps());
+                        sf.est_flight_time_sec = static_cast<float>(m.quad->battery_model().time_remaining_sec());
+                        sf.drone_state       = m.quad->state();
+                        sf.mission_state     = m.navigator->mission_state();
+                        sf.sim_time          = sim_time;
+                        sf.current_wp        = m.navigator->current_waypoint_index().value_or(0);
                     }
                     // Leader goes to main telemetry too
                     state.latest = state.swarm_latest[0];
@@ -257,6 +271,13 @@ static void run_simulation(SharedState& state) {
 
             } else {
                 // ── Single-drone tick ───────────────────────────────────────
+                auto& quad      = *solo_quad;
+                auto& fc        = *solo_fc;
+                auto& navigator = *solo_nav;
+
+                // Failure manager tick
+                failure_mgr.update(sim_time, dt);
+
                 if (state.manual_mode.load()) {
                     drone::Vec3 manual_vel;
                     {
@@ -265,11 +286,32 @@ static void run_simulation(SharedState& state) {
                     }
                     quad.set_velocity(manual_vel);
                 } else {
-                    fc.update(dt);
-                    navigator.update(dt);
+                    fc.update(dt);  // FC applies sensor failures internally
+                    if (!failure_mgr.is_comms_lost())
+                        navigator.update(dt);
                 }
-                quad.set_wind(wind_sample);
+
+                // Apply drone-level failure effects
+                auto gust = failure_mgr.get_wind_gust();
+                quad.set_wind(wind_sample + gust);
+
+                auto motor_drift = failure_mgr.get_motor_drift();
+                if (motor_drift.magnitude() > 0.01) {
+                    auto vel = quad.velocity();
+                    vel += motor_drift * dt;
+                    quad.set_velocity(vel);
+                }
+
+                failure_mgr.apply_battery_failure(quad);
                 quad.update(dt);
+
+                // Push active failures to UI
+                {
+                    std::lock_guard<std::mutex> lk(state.mtx);
+                    state.active_failures.clear();
+                    for (const auto& ev : failure_mgr.events())
+                        if (ev.active) state.active_failures.push_back(ev);
+                }
 
                 // Geofence enforcement
                 if (quad.state() != drone::DroneState::kDisarmed &&
@@ -366,6 +408,35 @@ static void run_simulation(SharedState& state) {
                     navigator.mission_state() == nav::MissionState::kAborted)
                     break;
             }
+        }
+
+        // ── Record this run for comparison ────────────────────────────────
+        if (state.sim_started.load()) {
+            std::lock_guard<std::mutex> lk(state.mtx);
+            recorder::RunConfig cfg;
+            cfg.sensor_seed     = seed;
+            cfg.waypoints       = mission_wps;
+            cfg.obstacles       = mission_obs;
+            cfg.geofence_zones  = mission_gzones;
+            cfg.geofence_bounds = mission_gbounds;
+            cfg.wind_enabled    = config::kWindEnabled;
+            cfg.wind_speed      = config::kWindSpeedMs;
+            cfg.gust_max        = config::kGustMaxSpeedMs;
+            cfg.turbulence      = config::kTurbulenceIntensity;
+            cfg.label           = "Run " + std::to_string(state.past_runs.size() + 1);
+
+            bool mission_ok = false;
+            std::size_t last_wp = 0;
+            if (!is_swarm && solo_nav) {
+                mission_ok = (solo_nav->mission_state() == nav::MissionState::kComplete);
+                last_wp = solo_nav->current_waypoint_index().value_or(0);
+            }
+            auto result = recorder::compute_result(
+                state.trail, state.altitude_history, state.battery_history,
+                mission_wps.size(), last_wp, mission_ok, sim_time);
+            state.past_runs.push_back({cfg, result});
+            std::printf("[record] Saved run %zu (seed=%u, time=%.1fs)\n",
+                        state.past_runs.size(), seed, sim_time);
         }
 
         // Only mark sim_done if the run wasn't aborted by the UI (RESET

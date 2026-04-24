@@ -12,6 +12,8 @@
 #include "obstacle.h"
 #include "sensor.h"
 
+namespace failure { class FailureManager; }
+
 namespace control {
 
 // ─── PID Controller ─────────────────────────────────────────────────────────
@@ -83,6 +85,9 @@ public:
     /// velocities into its output when the drone enters a detection zone.
     void set_obstacles(const std::vector<obstacle::Obstacle>& obstacles);
 
+    /// Attach a failure manager (null = no failures).
+    void set_failure_manager(failure::FailureManager* fm) { failure_mgr_ = fm; }
+
     /// Get the current obstacle list (for rendering / queries).
     [[nodiscard]] const std::vector<obstacle::Obstacle>& obstacles() const { return obstacles_; }
 
@@ -108,6 +113,7 @@ private:
     bool        has_target_ = false;
 
     std::vector<obstacle::Obstacle> obstacles_;
+    failure::FailureManager* failure_mgr_ = nullptr;
 
     // Three independent PID loops.
     PidController altitude_pid_;

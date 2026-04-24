@@ -13,6 +13,7 @@
 
 #include "flight_controller.h"
 #include "drone_config.h"
+#include "failure_injection.h"
 
 #include <algorithm>
 #include <cmath>
@@ -162,10 +163,16 @@ void FlightController::update(double dt) {
     if (!has_target_) return;
 
     // Read sensors.
-    const auto gps_reading  = gps_.read();
-    const auto baro_reading = baro_.read();
-    // IMU is read but not yet fused in this simple controller.
-    [[maybe_unused]] const auto imu_reading = imu_.read();
+    auto gps_reading  = gps_.read();
+    auto baro_reading = baro_.read();
+    auto imu_reading  = imu_.read();
+
+    // Apply failure injection effects to sensor readings.
+    if (failure_mgr_) {
+        failure_mgr_->apply_to_gps(gps_reading, drone_.position());
+        failure_mgr_->apply_to_barometer(baro_reading);
+        failure_mgr_->apply_to_imu(imu_reading);
+    }
 
     // ── Altitude PID ────────────────────────────────────────────────────
     const double vz = altitude_pid_.compute(target_.z, baro_reading.altitude_m, dt);

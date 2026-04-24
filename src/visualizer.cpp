@@ -57,6 +57,8 @@ struct RenderSnap {
     bool                     swarm_enabled = false;
     std::vector<std::vector<drone::Vec3>> swarm_trails;
     std::vector<TelemetryFrame>           swarm_latest;
+    // Failures
+    std::vector<failure::FailureEvent> active_failures;
 };
 
 RenderSnap take_snapshot(SharedState& state) {
@@ -76,6 +78,7 @@ RenderSnap take_snapshot(SharedState& state) {
     s.sim_started      = state.sim_started.load();
     s.manual_mode      = state.manual_mode.load();
     s.swarm_enabled    = state.swarm_enabled.load();
+    s.active_failures  = state.active_failures;
     s.swarm_trails     = state.swarm_trails;
     s.swarm_latest     = state.swarm_latest;
     return s;
@@ -966,13 +969,18 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
             if (ImGui::SliderInt("Drone Count", &sc, 2, 5)) {
                 state.swarm_count.store(sc);
             }
-            const char* formations[] = {"Line", "V-Formation", "Circle", "Grid"};
-            int fi = state.swarm_formation.load();
-            if (ImGui::Combo("Formation", &fi, formations, 4)) {
-                state.swarm_formation.store(fi);
+            const char* strategies[] = {"Waypoint Split", "Area Partition", "Leader-Follower"};
+            int si = state.swarm_formation.load();
+            if (si > 2) si = 0;
+            if (ImGui::Combo("Strategy", &si, strategies, 3)) {
+                state.swarm_formation.store(si);
             }
-            ImGui::TextDisabled("  Leader follows the mission route.");
-            ImGui::TextDisabled("  Followers maintain formation offsets.");
+            const char* descs[] = {
+                "  Divides waypoints evenly among drones.",
+                "  Partitions the area into sectors per drone.",
+                "  Leader scouts, followers do detailed passes.",
+            };
+            ImGui::TextDisabled("%s", descs[si]);
         }
         ImGui::Unindent(8.f);
     }
@@ -1104,6 +1112,103 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
             ImGui::TextColored(ImVec4(0.3f, 1.f, 0.5f, 1.f),
                 "Streams to UDP 127.0.0.1:%d", mav_port);
             ImGui::TextDisabled("  Connect QGroundControl or Mission Planner.");
+        }
+        ImGui::Unindent(8.f);
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // ── Failure Injection ────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("Failure Injection")) {
+        ImGui::Indent(8.f);
+        ImGui::TextDisabled("Schedule hardware failures during the mission.");
+        ImGui::Spacing();
+
+        static int fi_type = 0;
+        static float fi_trigger = 10.f;
+        static float fi_duration = -1.f;
+        static float fi_severity = 0.5f;
+        static int fi_motor = 0;
+        static bool fi_manual = false;
+
+        const char* fi_types[] = {
+            "Motor Failure", "GPS Dropout", "GPS Drift", "Barometer Bias",
+            "IMU Drift", "Battery Failure", "Wind Gust", "Comms Loss"
+        };
+        ImGui::SetNextItemWidth(180.f);
+        ImGui::Combo("Type", &fi_type, fi_types, 8);
+
+        if (fi_type == 0) {
+            ImGui::SetNextItemWidth(100.f);
+            ImGui::SliderInt("Motor (0-3)", &fi_motor, 0, 3);
+        }
+
+        ImGui::Checkbox("Manual trigger", &fi_manual);
+        if (!fi_manual) {
+            ImGui::SetNextItemWidth(120.f);
+            ImGui::InputFloat("Trigger time (s)", &fi_trigger, 1.f, 5.f, "%.0f");
+        }
+
+        ImGui::SetNextItemWidth(120.f);
+        ImGui::InputFloat("Duration (s, -1=perm)", &fi_duration, 1.f, 5.f, "%.0f");
+
+        ImGui::SetNextItemWidth(180.f);
+        ImGui::SliderFloat("Severity", &fi_severity, 0.f, 1.f, "%.2f");
+
+        if (ImGui::Button("Add Failure")) {
+            failure::FailureEvent ev;
+            ev.type = static_cast<failure::FailureType>(fi_type);
+            ev.trigger_time = fi_manual ? -1.0 : static_cast<double>(fi_trigger);
+            ev.duration = static_cast<double>(fi_duration);
+            ev.severity = static_cast<double>(fi_severity);
+            ev.motor_index = fi_motor;
+            std::lock_guard<std::mutex> lk(state.mtx);
+            state.scheduled_failures.push_back(ev);
+        }
+
+        // List scheduled failures
+        {
+            std::lock_guard<std::mutex> lk(state.mtx);
+            int remove_idx = -1;
+            for (std::size_t i = 0; i < state.scheduled_failures.size(); ++i) {
+                const auto& ev = state.scheduled_failures[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::BulletText("%s  sev=%.0f%%  @%.0fs  dur=%.0fs",
+                    failure::type_name(ev.type),
+                    ev.severity * 100.0,
+                    ev.trigger_time,
+                    ev.duration);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("X")) remove_idx = static_cast<int>(i);
+                ImGui::PopID();
+            }
+            if (remove_idx >= 0) {
+                state.scheduled_failures.erase(
+                    state.scheduled_failures.begin() + remove_idx);
+            }
+        }
+
+        ImGui::Unindent(8.f);
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    // ── Deterministic Replay / Seed ─────────────────────────────────────────
+    if (ImGui::CollapsingHeader("Deterministic Replay")) {
+        ImGui::Indent(8.f);
+        int seed_val = static_cast<int>(state.sim_seed.load());
+        if (ImGui::InputInt("Seed", &seed_val)) {
+            if (seed_val < 0) seed_val = 0;
+            state.sim_seed.store(static_cast<unsigned>(seed_val));
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(0 = random)");
+
+        if (!state.past_runs.empty()) {
+            std::lock_guard<std::mutex> lk(state.mtx);
+            ImGui::Text("Past Runs: %zu", state.past_runs.size());
         }
         ImGui::Unindent(8.f);
     }
@@ -1573,6 +1678,23 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
                 ImGui::PopStyleColor();
             }
 
+            // ── Active failures display ─────────────────────────────────────
+            if (!s.active_failures.empty()) {
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.3f, 0.3f, 1.f));
+                ImGui::Text("!! ACTIVE FAILURES");
+                ImGui::PopStyleColor();
+                for (const auto& af : s.active_failures) {
+                    ImGui::TextColored(ImVec4(1.f, 0.6f, 0.2f, 1.f),
+                        "  %s  sev=%.0f%%  %.1fs",
+                        failure::type_name(af.type),
+                        af.severity * 100.0,
+                        af.elapsed);
+                }
+            }
+
             // ── Reset button ───────────────────────────────────────────────
             ImGui::Spacing();
             ImGui::Separator();
@@ -1616,6 +1738,44 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("(abort & return to setup)");
+            }
+
+            // ── Run comparison table (post-mission) ───────────────────────
+            if (s.sim_done) {
+                std::lock_guard<std::mutex> lk(state.mtx);
+                if (state.past_runs.size() > 1 &&
+                    ImGui::CollapsingHeader("Run Comparison",
+                                            ImGuiTreeNodeFlags_DefaultOpen)) {
+                    ImGui::BeginTable("##runs", 6,
+                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                        ImGuiTableFlags_SizingStretchProp);
+                    ImGui::TableSetupColumn("Run");
+                    ImGui::TableSetupColumn("Seed");
+                    ImGui::TableSetupColumn("Time");
+                    ImGui::TableSetupColumn("Dist");
+                    ImGui::TableSetupColumn("Bat%%");
+                    ImGui::TableSetupColumn("WPs");
+                    ImGui::TableHeadersRow();
+
+                    for (const auto& run : state.past_runs) {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%s", run.config.label.c_str());
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%u", run.config.sensor_seed);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%.1fs", run.result.total_time);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%.0fm", run.result.total_distance);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%.1f%%", run.result.min_battery);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%zu/%zu",
+                            run.result.waypoints_reached,
+                            run.result.total_waypoints);
+                    }
+                    ImGui::EndTable();
+                }
             }
         }
         ImGui::EndChild();

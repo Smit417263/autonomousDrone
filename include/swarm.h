@@ -1,6 +1,11 @@
 #pragma once
 /// @file swarm.h
-/// @brief Multi-drone swarm with formation flying and inter-drone avoidance.
+/// @brief Multi-drone swarm with cooperative task allocation.
+///
+/// Three strategies for dividing mission work among N drones:
+///   - WaypointSplit: even round-robin distribution of waypoints
+///   - AreaPartition: divide XY bounding box into N vertical strips
+///   - LeaderFollower: leader scouts ahead, followers do detailed passes
 
 #include "drone.h"
 #include "flight_controller.h"
@@ -8,6 +13,7 @@
 #include "obstacle.h"
 #include "sensor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -15,56 +21,69 @@
 
 namespace swarm {
 
-enum class Formation : int { kLine = 0, kVee = 1, kCircle = 2, kGrid = 3 };
+enum class SwarmStrategy : int {
+    kWaypointSplit  = 0,  ///< Divide waypoints evenly among drones.
+    kAreaPartition  = 1,  ///< Divide XY space into sectors per drone.
+    kLeaderFollower = 2,  ///< Leader scouts, followers cover visited WPs.
+};
 
-/// Compute formation offsets for `count` drones (index 0 = leader, offset 0,0).
-inline std::vector<drone::Vec3> formation_offsets(Formation f, int count) {
-    std::vector<drone::Vec3> off(static_cast<std::size_t>(count));
-    off[0] = {0.0, 0.0, 0.0};  // leader
+/// Distribute waypoints among `count` drones according to strategy.
+/// Returns a vector of waypoint lists, one per drone.
+inline std::vector<std::vector<nav::Waypoint>>
+distribute_waypoints(SwarmStrategy strategy,
+                     const std::vector<nav::Waypoint>& waypoints,
+                     int count) {
+    auto n = static_cast<std::size_t>(count);
+    std::vector<std::vector<nav::Waypoint>> assignments(n);
 
-    constexpr double spacing = 8.0;
+    if (waypoints.empty() || count <= 0) return assignments;
 
-    for (int i = 1; i < count; ++i) {
-        double di = static_cast<double>(i);
-        switch (f) {
-            case Formation::kLine:
-                off[static_cast<std::size_t>(i)] = {0.0, di * spacing, 0.0};
-                break;
-            case Formation::kVee: {
-                // Alternating left/right behind leader
-                double side = (i % 2 == 1) ? 1.0 : -1.0;
-                double rank = std::ceil(di / 2.0);
-                off[static_cast<std::size_t>(i)] = {
-                    side * rank * spacing * 0.707,
-                    -rank * spacing * 0.707,
-                    0.0};
-                break;
+    switch (strategy) {
+        case SwarmStrategy::kWaypointSplit: {
+            // Round-robin: drone 0 gets WP 0, drone 1 gets WP 1, etc.
+            for (std::size_t i = 0; i < waypoints.size(); ++i)
+                assignments[i % n].push_back(waypoints[i]);
+            break;
+        }
+        case SwarmStrategy::kAreaPartition: {
+            // Find X bounds, divide into N vertical strips.
+            double min_x = waypoints[0].position.x;
+            double max_x = min_x;
+            for (const auto& wp : waypoints) {
+                min_x = std::min(min_x, wp.position.x);
+                max_x = std::max(max_x, wp.position.x);
             }
-            case Formation::kCircle: {
-                double angle = 2.0 * 3.14159265358979 * di / static_cast<double>(count);
-                off[static_cast<std::size_t>(i)] = {
-                    spacing * std::cos(angle),
-                    spacing * std::sin(angle),
-                    0.0};
-                break;
+            double range = max_x - min_x;
+            if (range < 1.0) range = 1.0;  // avoid division issues
+            double strip_w = range / static_cast<double>(count);
+
+            for (const auto& wp : waypoints) {
+                int strip = static_cast<int>((wp.position.x - min_x) / strip_w);
+                if (strip >= count) strip = count - 1;
+                if (strip < 0) strip = 0;
+                assignments[static_cast<std::size_t>(strip)].push_back(wp);
             }
-            case Formation::kGrid: {
-                int cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))));
-                int row = i / cols;
-                int col = i % cols;
-                off[static_cast<std::size_t>(i)] = {
-                    static_cast<double>(col) * spacing,
-                    static_cast<double>(row) * spacing,
-                    0.0};
-                break;
+            // Sort each strip's waypoints by Y for efficient traversal
+            for (auto& list : assignments) {
+                std::sort(list.begin(), list.end(),
+                    [](const nav::Waypoint& a, const nav::Waypoint& b) {
+                        return a.position.y < b.position.y;
+                    });
             }
+            break;
+        }
+        case SwarmStrategy::kLeaderFollower: {
+            // Leader (0) gets ALL waypoints.  Followers get nothing initially —
+            // they're assigned dynamically as the leader visits waypoints.
+            assignments[0] = waypoints;
+            break;
         }
     }
-    return off;
+
+    return assignments;
 }
 
-/// One member of the swarm.  Owns its full flight stack via unique_ptr so
-/// that references taken by FC/Navigator remain stable.
+/// One member of the swarm.
 struct SwarmMember {
     std::unique_ptr<drone::Drone>               quad;
     std::unique_ptr<sensor::MockImu>             imu;
@@ -72,27 +91,26 @@ struct SwarmMember {
     std::unique_ptr<sensor::MockBarometer>       baro;
     std::unique_ptr<control::FlightController>   fc;
     std::unique_ptr<nav::Navigator>              navigator;
-    drone::Vec3 offset;  ///< Formation offset relative to leader.
+    std::vector<nav::Waypoint> assigned_wps;  ///< This drone's waypoints.
 };
 
-/// Manages multiple drones flying in formation.
 class Swarm {
 public:
-    /// Build the swarm.  Leader (index 0) gets the original waypoints.
-    /// Followers get the same waypoints offset by their formation position.
-    static Swarm create(int count, Formation form,
+    static Swarm create(int count, SwarmStrategy strategy,
                         const std::vector<nav::Waypoint>& waypoints,
                         const std::vector<obstacle::Obstacle>& obstacles) {
         Swarm s;
-        auto offsets = formation_offsets(form, count);
+        s.strategy_ = strategy;
+        s.all_waypoints_ = waypoints;
+        auto assignments = distribute_waypoints(strategy, waypoints, count);
         s.members_.reserve(static_cast<std::size_t>(count));
 
         for (int i = 0; i < count; ++i) {
             auto idx = static_cast<std::size_t>(i);
             auto m = std::make_unique<SwarmMember>();
-            m->offset = offsets[idx];
 
-            drone::Vec3 start = {offsets[idx].x, offsets[idx].y, 0.0};
+            // Small lateral offset to avoid initial collision
+            drone::Vec3 start = {0.0, static_cast<double>(i) * 2.0, 0.0};
             m->quad = std::make_unique<drone::Drone>(start);
             m->imu  = std::make_unique<sensor::MockImu>(*m->quad);
             m->gps  = std::make_unique<sensor::MockGps>(*m->quad);
@@ -102,36 +120,36 @@ public:
             if (!obstacles.empty()) m->fc->set_obstacles(obstacles);
             m->navigator = std::make_unique<nav::Navigator>(*m->fc, *m->quad);
 
-            // Offset waypoints for followers
-            for (const auto& wp : waypoints) {
-                nav::Waypoint owp = wp;
-                owp.position.x += offsets[idx].x;
-                owp.position.y += offsets[idx].y;
-                m->navigator->add_waypoint(owp);
-            }
+            m->assigned_wps = assignments[idx];
+            for (const auto& wp : m->assigned_wps)
+                m->navigator->add_waypoint(wp);
 
             s.members_.push_back(std::move(m));
         }
         return s;
     }
 
-    /// Start all missions.  Returns false if leader fails to start.
     bool start_all() {
         for (auto& m : members_) {
+            // Skip drones with no waypoints (LeaderFollower followers)
+            if (m->assigned_wps.empty()) continue;
             if (!m->navigator->start_mission()) return false;
         }
         return true;
     }
 
-    /// Advance the whole swarm by dt.
     void update(double dt) {
-        // Update each drone's flight controller and navigator
-        for (auto& m : members_) {
+        // Leader-follower dynamic assignment
+        if (strategy_ == SwarmStrategy::kLeaderFollower && members_.size() > 1) {
+            update_leader_follower();
+        }
+
+        for (auto& m : members_)  {
             m->fc->update(dt);
             m->navigator->update(dt);
         }
 
-        // Inter-drone collision avoidance (simple repulsion)
+        // Inter-drone collision avoidance
         constexpr double avoid_dist = 5.0;
         constexpr double repulsion_strength = 8.0;
         for (std::size_t i = 0; i < members_.size(); ++i) {
@@ -141,7 +159,7 @@ public:
                 double dist = diff.magnitude();
                 if (dist < avoid_dist && dist > 0.01) {
                     auto push = diff.normalised() *
-                                (repulsion_strength * (avoid_dist - dist) / avoid_dist * dt);
+                        (repulsion_strength * (avoid_dist - dist) / avoid_dist * dt);
                     auto vi = members_[i]->quad->velocity() + push;
                     auto vj = members_[j]->quad->velocity() - push;
                     members_[i]->quad->set_velocity(vi);
@@ -150,13 +168,10 @@ public:
             }
         }
 
-        // Apply physics
-        for (auto& m : members_) {
+        for (auto& m : members_)
             m->quad->update(dt);
-        }
     }
 
-    /// Set wind for all drones.
     void set_wind(const drone::Vec3& w) {
         for (auto& m : members_) m->quad->set_wind(w);
     }
@@ -175,11 +190,22 @@ public:
         return *members_[0]->navigator;
     }
 
-    /// Check if all missions are complete or aborted.
+    [[nodiscard]] SwarmStrategy strategy() const { return strategy_; }
+
+    /// Get the per-drone waypoint assignments (for visualization).
+    [[nodiscard]] std::vector<std::vector<nav::Waypoint>> get_assignments() const {
+        std::vector<std::vector<nav::Waypoint>> result;
+        result.reserve(members_.size());
+        for (const auto& m : members_)
+            result.push_back(m->assigned_wps);
+        return result;
+    }
+
     [[nodiscard]] bool all_done() const {
         for (const auto& m : members_) {
-            auto s = m->navigator->mission_state();
-            if (s != nav::MissionState::kComplete && s != nav::MissionState::kAborted)
+            if (m->assigned_wps.empty()) continue;
+            auto st = m->navigator->mission_state();
+            if (st != nav::MissionState::kComplete && st != nav::MissionState::kAborted)
                 return false;
         }
         return true;
@@ -187,6 +213,42 @@ public:
 
 private:
     std::vector<std::unique_ptr<SwarmMember>> members_;
+    SwarmStrategy strategy_ = SwarmStrategy::kWaypointSplit;
+    std::vector<nav::Waypoint> all_waypoints_;
+    std::size_t leader_last_wp_ = 0;  ///< Track leader's progress for L-F mode.
+    std::size_t next_follower_ = 1;   ///< Round-robin follower assignment.
+
+    /// In LeaderFollower mode: when leader reaches a waypoint, assign it to
+    /// the next idle follower for a detailed pass.
+    void update_leader_follower() {
+        if (members_.empty()) return;
+        auto& leader = members_[0];
+        auto leader_wp = leader->navigator->current_waypoint_index();
+
+        // Has the leader advanced past a waypoint?
+        std::size_t cur = leader_wp.value_or(0);
+        while (leader_last_wp_ < cur && leader_last_wp_ < all_waypoints_.size()) {
+            // Assign the visited waypoint to a follower
+            if (members_.size() > 1) {
+                auto& follower = members_[next_follower_];
+                follower->assigned_wps.push_back(all_waypoints_[leader_last_wp_]);
+
+                // If follower is idle, start its mission with the new waypoint
+                if (follower->navigator->mission_state() == nav::MissionState::kIdle ||
+                    follower->navigator->mission_state() == nav::MissionState::kComplete) {
+                    follower->navigator->clear_mission();
+                    for (const auto& wp : follower->assigned_wps)
+                        follower->navigator->add_waypoint(wp);
+                    (void)follower->navigator->start_mission();
+                }
+
+                // Round-robin among followers (indices 1..N-1)
+                next_follower_++;
+                if (next_follower_ >= members_.size()) next_follower_ = 1;
+            }
+            leader_last_wp_++;
+        }
+    }
 };
 
 } // namespace swarm

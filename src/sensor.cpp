@@ -32,11 +32,12 @@ static std::mt19937 make_rng() {
 
 MockImu::MockImu(const drone::Drone& drone,
                  double accel_noise,
-                 double gyro_noise)
+                 double gyro_noise,
+                 unsigned seed)
     : drone_{drone}
     , accel_noise_{accel_noise}
     , gyro_noise_{gyro_noise}
-    , rng_{make_rng()}
+    , rng_{seed != 0 ? std::mt19937{seed} : make_rng()}
 {}
 
 ImuReading MockImu::read() const {
@@ -64,10 +65,10 @@ ImuReading MockImu::read() const {
 //  MockGps
 // ═══════════════════════════════════════════════════════════════════════════
 
-MockGps::MockGps(const drone::Drone& drone, double pos_noise)
+MockGps::MockGps(const drone::Drone& drone, double pos_noise, unsigned seed)
     : drone_{drone}
     , pos_noise_{pos_noise}
-    , rng_{make_rng()}
+    , rng_{seed != 0 ? std::mt19937{seed} : make_rng()}
 {}
 
 GpsReading MockGps::read() const {
@@ -83,10 +84,11 @@ GpsReading MockGps::read() const {
 //  MockBarometer
 // ═══════════════════════════════════════════════════════════════════════════
 
-MockBarometer::MockBarometer(const drone::Drone& drone, double altitude_noise)
+MockBarometer::MockBarometer(const drone::Drone& drone, double altitude_noise,
+                             unsigned seed)
     : drone_{drone}
     , altitude_noise_{altitude_noise}
-    , rng_{make_rng()}
+    , rng_{seed != 0 ? std::mt19937{seed} : make_rng()}
 {}
 
 BarometerReading MockBarometer::read() const {

@@ -3,10 +3,12 @@
 /// @brief Shared state and entry point for the Dear ImGui visualizer.
 
 #include "drone.h"
+#include "failure_injection.h"
 #include "flight_logger.h"
 #include "geofence.h"
 #include "navigation.h"
 #include "obstacle.h"
+#include "run_recorder.h"
 
 #include <atomic>
 #include <memory>
@@ -74,6 +76,14 @@ struct SharedState {
     std::atomic<int>  swarm_formation{0};     ///< 0=line, 1=V, 2=circle, 3=grid.
     std::vector<std::vector<drone::Vec3>> swarm_trails;  ///< Per-drone trails (guarded by mtx).
     std::vector<TelemetryFrame>           swarm_latest;  ///< Per-drone telemetry (guarded by mtx).
+
+    // ── Failure injection ────────────────────────────────────────────────
+    std::vector<failure::FailureEvent> scheduled_failures;  ///< Set in setup (guarded by mtx).
+    std::vector<failure::FailureEvent> active_failures;     ///< Updated by sim (guarded by mtx).
+
+    // ── Deterministic replay ────────────────────────────────────────────
+    std::atomic<unsigned> sim_seed{42};           ///< Sensor RNG seed (0 = random).
+    std::vector<recorder::RunRecord> past_runs;   ///< Completed runs (guarded by mtx).
 
     // ── MAVLink ─────────────────────────────────────────────────────────
     std::atomic<bool> mavlink_enabled{false};

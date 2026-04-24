@@ -69,7 +69,8 @@ public:
     /// @param gyro_noise  Standard deviation of gyroscope noise (rad/s).
     explicit MockImu(const drone::Drone& drone,
                      double accel_noise = 0.1,
-                     double gyro_noise  = 0.01);
+                     double gyro_noise  = 0.01,
+                     unsigned seed = 0);
 
     [[nodiscard]] ImuReading read() const override;
 
@@ -85,7 +86,8 @@ class MockGps final : public Gps {
 public:
     /// @param drone      Reference drone.
     /// @param pos_noise  Std-dev of position noise per axis (m).
-    explicit MockGps(const drone::Drone& drone, double pos_noise = 0.5);
+    explicit MockGps(const drone::Drone& drone, double pos_noise = 0.5,
+                     unsigned seed = 0);
 
     [[nodiscard]] GpsReading read() const override;
 
@@ -101,7 +103,8 @@ public:
     /// @param drone          Reference drone.
     /// @param altitude_noise Std-dev of altitude noise (m).
     explicit MockBarometer(const drone::Drone& drone,
-                           double altitude_noise = 0.3);
+                           double altitude_noise = 0.3,
+                           unsigned seed = 0);
 
     [[nodiscard]] BarometerReading read() const override;
 
