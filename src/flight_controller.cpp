@@ -14,6 +14,7 @@
 #include "flight_controller.h"
 #include "drone_config.h"
 #include "failure_injection.h"
+#include "vehicle_config.h"
 
 #include <algorithm>
 #include <cmath>
@@ -146,7 +147,7 @@ void FlightController::go_to(const drone::Vec3& target) {
 
 void FlightController::emergency_stop() {
     drone_.set_state(drone::DroneState::kEmergency);
-    drone_.set_velocity({0, 0, -config::kMaxDescentSpeedMs});
+    drone_.set_velocity({0, 0, -max_descent_speed_});
     has_target_ = false;
 }
 
@@ -188,7 +189,7 @@ void FlightController::update(double dt) {
     const double dy = target_.y - gps_reading.position.y;
     const double distance_to_target = std::sqrt(dx * dx + dy * dy);
     const double max_approach_speed = std::min(
-        config::kMaxHorizontalSpeedMs,
+        max_horizontal_speed_,
         distance_to_target * config::kDecelerationGain);
 
     const double h_speed = std::sqrt(vx * vx + vy * vy);
@@ -231,15 +232,31 @@ bool FlightController::is_target_reached() const {
 void FlightController::clamp_velocity(drone::Vec3& vel) const {
     // Horizontal speed limit.
     const double h_speed = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-    if (h_speed > config::kMaxHorizontalSpeedMs) {
-        const double scale = config::kMaxHorizontalSpeedMs / h_speed;
+    if (h_speed > max_horizontal_speed_) {
+        const double scale = max_horizontal_speed_ / h_speed;
         vel.x *= scale;
         vel.y *= scale;
     }
     // Vertical speed limits (asymmetric climb / descent).
     vel.z = std::clamp(vel.z,
-                       -config::kMaxDescentSpeedMs,
-                        config::kMaxVerticalSpeedMs);
+                       -max_descent_speed_,
+                        max_vertical_speed_);
+}
+
+void FlightController::apply_vehicle_config(const vehicle::VehicleConfig& vcfg) {
+    // Update PID gains
+    altitude_pid_.set_gains(vcfg.altitude_pid.kp, vcfg.altitude_pid.ki,
+                            vcfg.altitude_pid.kd);
+    position_x_pid_.set_gains(vcfg.position_pid.kp, vcfg.position_pid.ki,
+                              vcfg.position_pid.kd);
+    position_y_pid_.set_gains(vcfg.position_pid.kp, vcfg.position_pid.ki,
+                              vcfg.position_pid.kd);
+    yaw_pid_.set_gains(vcfg.yaw_pid.kp, vcfg.yaw_pid.ki, vcfg.yaw_pid.kd);
+
+    // Update flight envelope
+    max_horizontal_speed_ = vcfg.envelope.max_horizontal_speed_ms;
+    max_vertical_speed_   = vcfg.envelope.max_vertical_speed_ms;
+    max_descent_speed_    = vcfg.envelope.max_descent_speed_ms;
 }
 
 void FlightController::set_obstacles(

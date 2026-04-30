@@ -9,9 +9,11 @@
 /// Drone object.
 
 #include "drone.h"
+#include "drone_config.h"
 #include "obstacle.h"
 #include "sensor.h"
 
+namespace vehicle { struct VehicleConfig; }
 namespace failure { class FailureManager; }
 
 namespace control {
@@ -91,6 +93,9 @@ public:
     /// Get the current obstacle list (for rendering / queries).
     [[nodiscard]] const std::vector<obstacle::Obstacle>& obstacles() const { return obstacles_; }
 
+    /// Apply a vehicle configuration (PID gains + flight envelope).
+    void apply_vehicle_config(const vehicle::VehicleConfig& vcfg);
+
     // ── Control loop tick ───────────────────────────────────────────────
 
     /// Must be called every control cycle.  Reads sensors, runs PID loops,
@@ -120,6 +125,11 @@ private:
     PidController position_x_pid_;
     PidController position_y_pid_;
     PidController yaw_pid_;
+
+    // Runtime flight envelope (defaults from drone_config.h, overridden by vehicle config).
+    double max_horizontal_speed_ = config::kMaxHorizontalSpeedMs;
+    double max_vertical_speed_   = config::kMaxVerticalSpeedMs;
+    double max_descent_speed_    = config::kMaxDescentSpeedMs;
 
     /// Clamp velocity commands to the drone's physical limits.
     void clamp_velocity(drone::Vec3& vel) const;

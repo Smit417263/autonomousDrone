@@ -1,0 +1,26 @@
+{
+    "name": "Progressive Wind Stress",
+    "description": "Increases wind during flight to test stability limits",
+    "seed": 123,
+    "max_time": 90.0,
+    "waypoints": [
+        {"x": 20, "y": 0, "z": 10, "loiter": 2, "label": "Hover Point"},
+        {"x": 40, "y": 0, "z": 10, "loiter": 0, "label": "End"}
+    ],
+    "wind": {"enabled": true, "speed": 1.0, "gust_max": 2.0, "turbulence": 0.1},
+    "events": [
+        {"time": 10.0, "action": "set_wind", "params": {"speed": 5.0, "direction_x": 1, "direction_y": 0}},
+        {"time": 10.0, "action": "log", "params": {"message": "Wind increased to 5 m/s"}},
+        {"time": 25.0, "action": "set_wind", "params": {"speed": 10.0, "direction_x": 0.7, "direction_y": 0.7}},
+        {"time": 25.0, "action": "log", "params": {"message": "Wind increased to 10 m/s, crosswind"}},
+        {"time": 25.0, "action": "assert", "params": {"condition": "altitude_above", "value": 5.0}}
+    ],
+    "assertions": [
+        {"at": "end", "condition": "mission_complete"},
+        {"at": "wp_reached", "wp_index": 0, "condition": "altitude_above", "value": 8.0}
+    ],
+    "pass_criteria": {
+        "mission_complete": true,
+        "max_time": 80.0
+    }
+}

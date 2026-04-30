@@ -113,6 +113,50 @@ target_link_libraries(test_pid_windup PRIVATE drone_core)
 target_compile_options(test_pid_windup PRIVATE ${DRONE_WARNINGS})
 add_test(NAME PIDWindup COMMAND test_pid_windup)
 
+add_executable(test_solo_flight tests/test_solo_flight.cpp)
+target_link_libraries(test_solo_flight PRIVATE drone_core)
+target_compile_options(test_solo_flight PRIVATE ${DRONE_WARNINGS})
+add_test(NAME SoloFlight COMMAND test_solo_flight)
+
+add_executable(test_physics tests/test_physics.cpp)
+target_link_libraries(test_physics PRIVATE drone_core)
+target_compile_options(test_physics PRIVATE ${DRONE_WARNINGS})
+add_test(NAME PhysicsModel COMMAND test_physics)
+
+add_executable(test_vehicle_config tests/test_vehicle_config.cpp)
+target_link_libraries(test_vehicle_config PRIVATE drone_core)
+target_compile_options(test_vehicle_config PRIVATE ${DRONE_WARNINGS})
+add_test(NAME VehicleConfig COMMAND test_vehicle_config)
+
+add_executable(test_sensors tests/test_sensors.cpp)
+target_link_libraries(test_sensors PRIVATE drone_core)
+target_compile_options(test_sensors PRIVATE ${DRONE_WARNINGS})
+add_test(NAME EnhancedSensors COMMAND test_sensors)
+
+add_executable(test_terrain tests/test_terrain.cpp)
+target_link_libraries(test_terrain PRIVATE drone_core)
+target_compile_options(test_terrain PRIVATE ${DRONE_WARNINGS})
+add_test(NAME Terrain COMMAND test_terrain)
+
+add_executable(test_ros2_bridge tests/test_ros2_bridge.cpp)
+target_link_libraries(test_ros2_bridge PRIVATE drone_core)
+target_compile_options(test_ros2_bridge PRIVATE ${DRONE_WARNINGS})
+add_test(NAME Ros2Bridge COMMAND test_ros2_bridge)
+
+add_test(NAME HeadlessBasicMission
+    COMMAND autonomous_drone --headless
+            ${CMAKE_SOURCE_DIR}/scenarios/basic_mission.json)
+add_test(NAME HeadlessGpsFailure
+    COMMAND autonomous_drone --headless
+            ${CMAKE_SOURCE_DIR}/scenarios/gps_failure.json)
+
+add_test(NAME ScriptGpsRecovery
+    COMMAND autonomous_drone --script
+            ${CMAKE_SOURCE_DIR}/scenarios/gps_recovery.json)
+add_test(NAME ScriptWindStress
+    COMMAND autonomous_drone --script
+            ${CMAKE_SOURCE_DIR}/scenarios/wind_stress.json)
+
 # ─── Install rules ────────────────────────────────────────────────────────────
 install(TARGETS autonomous_drone DESTINATION bin)
 install(TARGETS drone_core       DESTINATION lib)

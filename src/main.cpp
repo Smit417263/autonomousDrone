@@ -11,19 +11,28 @@
 #include "flight_controller.h"
 #include "flight_logger.h"
 #include "geofence.h"
+#include "headless.h"
 #include "mavlink_emulator.h"
 #include "navigation.h"
 #include "obstacle.h"
 #include "path_planner.h"
+#include "ros2_bridge.h"
+#include "scenario_script.h"
 #include "sensor.h"
 #include "swarm.h"
+#include "terrain.h"
+#include "vehicle_config.h"
 #include "visualizer.h"
 #include "wind.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
+
+// ─── Optional vehicle config (loaded from --vehicle flag) ─────────────────────
+static std::unique_ptr<vehicle::VehicleConfig> g_vehicle_config;
 
 // ─── Simulation (runs on background thread) ───────────────────────────────────
 static void run_simulation(SharedState& state) {
@@ -109,6 +118,15 @@ static void run_simulation(SharedState& state) {
                 std::puts("[mavlink] Failed to open UDP socket.");
         }
 
+        // ── ROS 2 bridge (optional) ─────────────────────────────────────────
+        std::unique_ptr<ros2_bridge::Ros2Bridge> ros2;
+        if (state.ros2_bridge_enabled.load()) {
+            ros2 = std::make_unique<ros2_bridge::Ros2Bridge>(
+                       "127.0.0.1", state.ros2_bridge_port.load());
+            if (!ros2->start())
+                ros2.reset();
+        }
+
         // ── Simulation timing ───────────────────────────────────────────────
         constexpr double dt         = config::kSimTimeStepSec;
         constexpr double max_time   = 600.0;
@@ -168,6 +186,12 @@ static void run_simulation(SharedState& state) {
 
         if (!is_swarm) {
             solo_quad = std::make_unique<drone::Drone>(drone::Vec3{0.0, 0.0, 0.0});
+            if (state.physics_enabled.load()) {
+                if (g_vehicle_config)
+                    solo_quad->enable_physics(g_vehicle_config->physics);
+                else
+                    solo_quad->enable_physics();
+            }
             solo_imu  = std::make_unique<sensor::MockImu>(*solo_quad, 0.1, 0.01, seed);
             solo_gps  = std::make_unique<sensor::MockGps>(*solo_quad, 0.5,
                             seed != 0 ? seed + 1 : 0u);
@@ -175,6 +199,8 @@ static void run_simulation(SharedState& state) {
                             seed != 0 ? seed + 2 : 0u);
             solo_fc   = std::make_unique<control::FlightController>(
                             *solo_quad, *solo_imu, *solo_gps, *solo_baro);
+            if (g_vehicle_config)
+                solo_fc->apply_vehicle_config(*g_vehicle_config);
             if (!mission_obs.empty()) solo_fc->set_obstacles(mission_obs);
             solo_fc->set_failure_manager(&failure_mgr);
 
@@ -194,6 +220,17 @@ static void run_simulation(SharedState& state) {
                 state.sim_started.store(false);
                 continue;
             }
+        }
+
+        // ── Terrain (optional) ──────────────────────────────────────────────
+        std::unique_ptr<terrain::Terrain> terrain_ptr;
+        if (state.terrain_enabled.load()) {
+            terrain::TerrainParams tp;
+            tp.amplitude = static_cast<double>(state.terrain_amplitude.load());
+            tp.seed = static_cast<unsigned>(state.terrain_seed.load());
+            terrain_ptr = std::make_unique<terrain::Terrain>(tp);
+            std::printf("[terrain] Enabled: amplitude=%.0fm, seed=%u\n",
+                        tp.amplitude, tp.seed);
         }
 
         // ── Simulation loop ─────────────────────────────────────────────────
@@ -278,6 +315,47 @@ static void run_simulation(SharedState& state) {
                 // Failure manager tick
                 failure_mgr.update(sim_time, dt);
 
+                // Step sensor drift models
+                solo_imu->update(dt);
+                solo_gps->update(dt);
+                solo_baro->update(dt);
+
+                // ── MAVLink inbound command dispatch ────────────────────────
+                if (mav) {
+                    mav->poll_incoming();
+                    mavlink::SitlCommand cmd;
+                    while (mav->pop_command(cmd)) {
+                        using CT = mavlink::SitlCommand::Type;
+                        switch (cmd.type) {
+                            case CT::kArm:
+                                (void)quad.arm();
+                                break;
+                            case CT::kDisarm:
+                                quad.disarm();
+                                break;
+                            case CT::kTakeoff:
+                                fc.takeoff(static_cast<double>(cmd.altitude_m));
+                                break;
+                            case CT::kLand:
+                                fc.land();
+                                break;
+                            case CT::kReturnToLaunch:
+                                navigator.abort();
+                                break;
+                            case CT::kGoTo:
+                                fc.go_to({static_cast<double>(cmd.x),
+                                          static_cast<double>(cmd.y),
+                                          static_cast<double>(cmd.z)});
+                                break;
+                            case CT::kSetVelocity:
+                                quad.set_velocity({static_cast<double>(cmd.x),
+                                                   static_cast<double>(cmd.y),
+                                                   static_cast<double>(cmd.z)});
+                                break;
+                        }
+                    }
+                }
+
                 if (state.manual_mode.load()) {
                     drone::Vec3 manual_vel;
                     {
@@ -285,10 +363,15 @@ static void run_simulation(SharedState& state) {
                         manual_vel = state.manual_velocity;
                     }
                     quad.set_velocity(manual_vel);
-                } else {
-                    fc.update(dt);  // FC applies sensor failures internally
+                } else if (!mav || !mav->external_connected()) {
+                    // Only run internal autopilot when no external is connected
+                    fc.update(dt);
                     if (!failure_mgr.is_comms_lost())
                         navigator.update(dt);
+                } else {
+                    // External autopilot is in control — just run FC for
+                    // sensor reading and PID (external sends position targets)
+                    fc.update(dt);
                 }
 
                 // Apply drone-level failure effects
@@ -303,15 +386,14 @@ static void run_simulation(SharedState& state) {
                 }
 
                 failure_mgr.apply_battery_failure(quad);
-                quad.update(dt);
 
-                // Push active failures to UI
-                {
-                    std::lock_guard<std::mutex> lk(state.mtx);
-                    state.active_failures.clear();
-                    for (const auto& ev : failure_mgr.events())
-                        if (ev.active) state.active_failures.push_back(ev);
+                // Update terrain ground elevation
+                if (terrain_ptr) {
+                    quad.set_ground_elevation(
+                        terrain_ptr->height_at(quad.position().x, quad.position().y));
                 }
+
+                quad.update(dt);
 
                 // Geofence enforcement
                 if (quad.state() != drone::DroneState::kDisarmed &&
@@ -355,13 +437,37 @@ static void run_simulation(SharedState& state) {
                         f.mission_state = navigator.mission_state();
                         f.sim_time      = sim_time;
                         f.current_wp    = wp_idx.value_or(0);
+                        // Push active failures at same rate as telemetry
+                        state.active_failures.clear();
+                        for (const auto& ev : failure_mgr.events())
+                            if (ev.active) state.active_failures.push_back(ev);
                     }
                     state.logger->log(
                         sim_time, quad.position(), quad.velocity(),
                         quad.battery_pct(), drone::to_string(quad.state()),
                         nav::to_string(navigator.mission_state()),
                         wp_idx.value_or(0));
-                    if (mav) mav->send_telemetry(state.latest, sim_time);
+                    if (mav) {
+                        mav->send_telemetry(state.latest, sim_time);
+                        state.mavlink_external_connected.store(
+                            mav->external_connected());
+                    }
+                    if (ros2) {
+                        ros2->publish_pose(sim_time, {
+                            quad.position().x, quad.position().y, quad.position().z,
+                            quad.orientation().x, quad.orientation().y, quad.orientation().z});
+                        ros2->publish_twist(sim_time, {
+                            quad.velocity().x, quad.velocity().y, quad.velocity().z,
+                            0.0, 0.0, 0.0});
+                        ros2->publish_battery(sim_time, {
+                            quad.battery_model().voltage(),
+                            quad.battery_model().current_amps(),
+                            quad.battery_pct(),
+                            quad.battery_model().temperature_c()});
+                        ros2->publish_state(sim_time,
+                            drone::to_string(quad.state()),
+                            nav::to_string(navigator.mission_state()));
+                    }
                     next_update += 1.0 / update_hz;
                 }
 
@@ -455,15 +561,73 @@ static void run_simulation(SharedState& state) {
 
 // ═══════════════════════════════════════════════════════════════════════════════
 
-int main() {
+int main(int argc, char* argv[]) {
     std::puts("========================================");
     std::puts("   Autonomous Drone Control System");
     std::puts("   v1.0.0 – Simulation Mode");
     std::puts("========================================\n");
+
+    // ── Parse CLI flags ──────────────────────────────────────────────────────
+    const char* headless_file = nullptr;
+    const char* vehicle_file  = nullptr;
+    const char* script_file   = nullptr;
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--headless") == 0 && i + 1 < argc) {
+            headless_file = argv[++i];
+        } else if (std::strcmp(argv[i], "--vehicle") == 0 && i + 1 < argc) {
+            vehicle_file = argv[++i];
+        } else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) {
+            script_file = argv[++i];
+        } else if (std::strcmp(argv[i], "--help") == 0 ||
+                   std::strcmp(argv[i], "-h") == 0) {
+            std::puts("Usage: autonomous_drone [OPTIONS]");
+            std::puts("");
+            std::puts("Options:");
+            std::puts("  --headless <file.json>  Run basic scenario without GUI");
+            std::puts("  --script   <file.json>  Run scripted scenario (events + assertions)");
+            std::puts("  --vehicle  <file.json>  Load vehicle config from JSON");
+            std::puts("  --help, -h              Show this help");
+            return EXIT_SUCCESS;
+        }
+    }
+
+    // ── Load vehicle config if specified ─────────────────────────────────────
+    if (vehicle_file) {
+        g_vehicle_config = std::make_unique<vehicle::VehicleConfig>(
+            vehicle::load_vehicle_config(vehicle_file));
+    }
+
+    // ── Script mode ─────────────────────────────────────────────────────────
+    if (script_file) {
+        std::puts("[init] Script mode.");
+        auto script = scenario::load_script(script_file);
+        if (script.base.waypoints.empty()) {
+            std::fputs("[error] No waypoints in script file.\n", stderr);
+            return EXIT_FAILURE;
+        }
+        return scenario::run_script(script);
+    }
+
+    // ── Headless mode ────────────────────────────────────────────────────────
+    if (headless_file) {
+        std::puts("[init] Headless CI mode.");
+        auto scenario = headless::load_scenario(headless_file);
+        if (scenario.waypoints.empty()) {
+            std::fputs("[error] No waypoints in scenario file.\n", stderr);
+            return EXIT_FAILURE;
+        }
+        return headless::run_headless(scenario);
+    }
+
+    // ── GUI mode (default) ──────────────────────────────────────────────────
     std::puts("[init] Opening visualizer window...");
 
     SharedState state;
-    // Waypoints and obstacles start empty — the UI setup screen populates them.
+    if (g_vehicle_config) {
+        std::lock_guard<std::mutex> lk(state.mtx);
+        state.vehicle_name = g_vehicle_config->name;
+    }
 
     // Launch simulation on background thread (waits for sim_started flag)
     std::thread sim_thread(run_simulation, std::ref(state));

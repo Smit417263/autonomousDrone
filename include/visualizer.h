@@ -85,9 +85,25 @@ struct SharedState {
     std::atomic<unsigned> sim_seed{42};           ///< Sensor RNG seed (0 = random).
     std::vector<recorder::RunRecord> past_runs;   ///< Completed runs (guarded by mtx).
 
+    // ── Physics mode ────────────────────────────────────────────────────
+    std::atomic<bool> physics_enabled{false}; ///< 6-DOF rigid body physics.
+
+    // ── Terrain ─────────────────────────────────────────────────────────
+    std::atomic<bool> terrain_enabled{false};  ///< Procedural terrain heightmap.
+    std::atomic<int>  terrain_amplitude{15};   ///< Peak-to-valley height (m).
+    std::atomic<int>  terrain_seed{0};         ///< Terrain noise seed.
+
+    // ── Vehicle config ──────────────────────────────────────────────────
+    std::string vehicle_name;  ///< Loaded vehicle name (guarded by mtx).
+
+    // ── ROS 2 bridge ──────────────────────────────────────────────────────
+    std::atomic<bool> ros2_bridge_enabled{false};
+    std::atomic<int>  ros2_bridge_port{9090};
+
     // ── MAVLink ─────────────────────────────────────────────────────────
     std::atomic<bool> mavlink_enabled{false};
     std::atomic<int>  mavlink_port{14550};
+    std::atomic<bool> mavlink_external_connected{false}; ///< External autopilot detected.
 };
 
 /// Launch the ImGui window. Blocks until the user closes it.

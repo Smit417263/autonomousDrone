@@ -1095,11 +1095,47 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
     ImGui::Separator();
     ImGui::Spacing();
 
-    // ── MAVLink Output ───────────────────────────────────────────────────
-    if (ImGui::CollapsingHeader("MAVLink Output")) {
+    // ── Physics model ─────────────────────────────────────────────────────
+    {
+        bool phys_en = state.physics_enabled.load();
+        if (ImGui::Checkbox("6-DOF Rigid Body Physics", &phys_en)) {
+            state.physics_enabled.store(phys_en);
+        }
+        if (phys_en) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(inertia, drag, rotor dynamics)");
+        }
+    }
+
+    // ── Terrain ──────────────────────────────────────────────────────────
+    {
+        bool terr_en = state.terrain_enabled.load();
+        if (ImGui::Checkbox("Terrain Heightmap", &terr_en)) {
+            state.terrain_enabled.store(terr_en);
+        }
+        if (terr_en) {
+            int amp = state.terrain_amplitude.load();
+            if (ImGui::SliderInt("Terrain Height (m)", &amp, 1, 50)) {
+                state.terrain_amplitude.store(amp);
+            }
+        }
+    }
+
+    // ── Vehicle config indicator ────────────────────────────────────────
+    {
+        std::lock_guard<std::mutex> lk(state.mtx);
+        if (!state.vehicle_name.empty()) {
+            ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f),
+                               "Vehicle: %s", state.vehicle_name.c_str());
+        }
+    }
+    ImGui::Spacing();
+
+    // ── MAVLink SITL ─────────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("MAVLink SITL")) {
         ImGui::Indent(8.f);
         bool mav_en = state.mavlink_enabled.load();
-        if (ImGui::Checkbox("Enable MAVLink UDP Output", &mav_en)) {
+        if (ImGui::Checkbox("Enable MAVLink UDP", &mav_en)) {
             state.mavlink_enabled.store(mav_en);
         }
         if (mav_en) {
@@ -1110,8 +1146,36 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
                     state.mavlink_port.store(mav_port);
             }
             ImGui::TextColored(ImVec4(0.3f, 1.f, 0.5f, 1.f),
-                "Streams to UDP 127.0.0.1:%d", mav_port);
-            ImGui::TextDisabled("  Connect QGroundControl or Mission Planner.");
+                "  Bidirectional SITL on UDP 127.0.0.1:%d", mav_port);
+            ImGui::TextDisabled("  Outbound: telemetry to GCS / autopilot");
+            ImGui::TextDisabled("  Inbound:  arm, takeoff, position, velocity");
+            if (state.mavlink_external_connected.load()) {
+                ImGui::TextColored(ImVec4(0.2f, 1.f, 0.4f, 1.f),
+                    "  EXTERNAL AUTOPILOT CONNECTED");
+            }
+        }
+        ImGui::Unindent(8.f);
+    }
+    ImGui::Spacing();
+
+    // ── ROS 2 Bridge ─────────────────────────────────────────────────────
+    if (ImGui::CollapsingHeader("ROS 2 Bridge")) {
+        ImGui::Indent(8.f);
+        bool ros2_en = state.ros2_bridge_enabled.load();
+        if (ImGui::Checkbox("Enable ROS 2 UDP Bridge", &ros2_en)) {
+            state.ros2_bridge_enabled.store(ros2_en);
+        }
+        if (ros2_en) {
+            int ros2_port = state.ros2_bridge_port.load();
+            ImGui::SetNextItemWidth(120.f);
+            if (ImGui::InputInt("ROS2 Port", &ros2_port)) {
+                if (ros2_port > 1024 && ros2_port < 65536)
+                    state.ros2_bridge_port.store(ros2_port);
+            }
+            ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.f, 1.f),
+                "  Publishing JSON/UDP to 127.0.0.1:%d", ros2_port);
+            ImGui::TextDisabled("  Topics: /drone/pose, twist, battery, imu, gps, state");
+            ImGui::TextDisabled("  Run: python3 scripts/ros2_bridge_node.py");
         }
         ImGui::Unindent(8.f);
     }
@@ -1206,9 +1270,10 @@ void render_setup_panel(SharedState& state, const RenderSnap& snap,
         ImGui::SameLine();
         ImGui::TextDisabled("(0 = random)");
 
-        if (!state.past_runs.empty()) {
+        {
             std::lock_guard<std::mutex> lk(state.mtx);
-            ImGui::Text("Past Runs: %zu", state.past_runs.size());
+            if (!state.past_runs.empty())
+                ImGui::Text("Past Runs: %zu", state.past_runs.size());
         }
         ImGui::Unindent(8.f);
     }
@@ -1313,6 +1378,12 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
             ImGui::SameLine(0.f, 20.f);
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.1f, 1.f));
             ImGui::Text("MANUAL CONTROL");
+            ImGui::PopStyleColor();
+        }
+        if (state.mavlink_external_connected.load()) {
+            ImGui::SameLine(0.f, 20.f);
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.2f, 0.9f, 1.0f, 1.f));
+            ImGui::Text("SITL");
             ImGui::PopStyleColor();
         }
     }
@@ -1753,7 +1824,7 @@ void render_frame(const RenderSnap& s, SharedState& state, FpvRenderer& fpv,
                     ImGui::TableSetupColumn("Seed");
                     ImGui::TableSetupColumn("Time");
                     ImGui::TableSetupColumn("Dist");
-                    ImGui::TableSetupColumn("Bat%%");
+                    ImGui::TableSetupColumn("Bat%");
                     ImGui::TableSetupColumn("WPs");
                     ImGui::TableHeadersRow();
 

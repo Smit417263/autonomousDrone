@@ -1,0 +1,42 @@
+{
+    "name": "5-inch Racing Quad",
+    "type": "quadrotor",
+    "mass_kg": 0.65,
+    "arm_length_m": 0.12,
+    "inertia": {
+        "Ixx": 0.003,
+        "Iyy": 0.003,
+        "Izz": 0.005
+    },
+    "motors": {
+        "max_thrust_N": 12.0,
+        "response_tau": 0.02,
+        "torque_coeff": 0.008
+    },
+    "drag": {
+        "linear": 0.15,
+        "quadratic": 0.03
+    },
+    "ground_effect": {
+        "height_m": 0.5,
+        "gain": 0.2
+    },
+    "battery": {
+        "capacity_mah": 1500,
+        "full_voltage": 16.8,
+        "empty_voltage": 13.2,
+        "cells": 4
+    },
+    "flight_envelope": {
+        "max_horizontal_speed_ms": 40.0,
+        "max_vertical_speed_ms": 15.0,
+        "max_descent_speed_ms": 10.0,
+        "max_altitude_m": 120.0,
+        "default_altitude_m": 5.0
+    },
+    "pid": {
+        "altitude":  { "kp": 4.0, "ki": 0.8, "kd": 0.0 },
+        "position":  { "kp": 3.5, "ki": 0.5, "kd": 0.0 },
+        "yaw":       { "kp": 2.0, "ki": 0.2, "kd": 0.5 }
+    }
+}

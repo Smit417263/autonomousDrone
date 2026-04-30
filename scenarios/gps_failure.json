@@ -1,0 +1,17 @@
+{
+  "waypoints": [
+    {"x": 15, "y": 0, "z": 8, "loiter": 0, "label": "Alpha"},
+    {"x": 15, "y": 15, "z": 8, "loiter": 0, "label": "Bravo"}
+  ],
+  "obstacles": [],
+  "wind": {"enabled": true, "speed": 2.0, "gust_max": 4.0, "turbulence": 0.2},
+  "seed": 42,
+  "max_time": 90.0,
+  "failures": [
+    {"type": "gps_dropout", "trigger_time": 5.0, "duration": 3.0, "severity": 1.0}
+  ],
+  "pass_criteria": {
+    "mission_complete": true,
+    "min_battery": 80.0
+  }
+}

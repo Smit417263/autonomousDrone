@@ -1,0 +1,17 @@
+{
+  "waypoints": [
+    {"x": 20, "y": 0, "z": 10, "loiter": 0, "label": "WP1"},
+    {"x": 20, "y": 20, "z": 10, "loiter": 0, "label": "WP2"},
+    {"x": 0, "y": 20, "z": 10, "loiter": 0, "label": "WP3"}
+  ],
+  "obstacles": [],
+  "wind": {"enabled": false},
+  "seed": 42,
+  "max_time": 120.0,
+  "pass_criteria": {
+    "mission_complete": true,
+    "min_battery": 90.0,
+    "max_time": 60.0,
+    "min_waypoints_reached": 3
+  }
+}

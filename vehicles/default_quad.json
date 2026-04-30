@@ -1,0 +1,42 @@
+{
+    "name": "Generic Quadrotor",
+    "type": "quadrotor",
+    "mass_kg": 1.5,
+    "arm_length_m": 0.25,
+    "inertia": {
+        "Ixx": 0.0125,
+        "Iyy": 0.0125,
+        "Izz": 0.022
+    },
+    "motors": {
+        "max_thrust_N": 8.0,
+        "response_tau": 0.05,
+        "torque_coeff": 0.01
+    },
+    "drag": {
+        "linear": 0.3,
+        "quadratic": 0.05
+    },
+    "ground_effect": {
+        "height_m": 1.0,
+        "gain": 0.3
+    },
+    "battery": {
+        "capacity_mah": 5000,
+        "full_voltage": 16.8,
+        "empty_voltage": 13.2,
+        "cells": 4
+    },
+    "flight_envelope": {
+        "max_horizontal_speed_ms": 15.0,
+        "max_vertical_speed_ms": 5.0,
+        "max_descent_speed_ms": 3.0,
+        "max_altitude_m": 120.0,
+        "default_altitude_m": 10.0
+    },
+    "pid": {
+        "altitude":  { "kp": 2.5, "ki": 0.6, "kd": 0.0 },
+        "position":  { "kp": 2.0, "ki": 0.4, "kd": 0.0 },
+        "yaw":       { "kp": 1.0, "ki": 0.1, "kd": 0.3 }
+    }
+}

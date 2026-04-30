@@ -1,0 +1,42 @@
+{
+    "name": "Heavy Lift Hexacopter",
+    "type": "hexacopter",
+    "mass_kg": 8.0,
+    "arm_length_m": 0.55,
+    "inertia": {
+        "Ixx": 0.15,
+        "Iyy": 0.15,
+        "Izz": 0.28
+    },
+    "motors": {
+        "max_thrust_N": 25.0,
+        "response_tau": 0.08,
+        "torque_coeff": 0.015
+    },
+    "drag": {
+        "linear": 0.8,
+        "quadratic": 0.12
+    },
+    "ground_effect": {
+        "height_m": 2.0,
+        "gain": 0.4
+    },
+    "battery": {
+        "capacity_mah": 16000,
+        "full_voltage": 25.2,
+        "empty_voltage": 19.8,
+        "cells": 6
+    },
+    "flight_envelope": {
+        "max_horizontal_speed_ms": 8.0,
+        "max_vertical_speed_ms": 3.0,
+        "max_descent_speed_ms": 2.0,
+        "max_altitude_m": 50.0,
+        "default_altitude_m": 15.0
+    },
+    "pid": {
+        "altitude":  { "kp": 1.8, "ki": 0.4, "kd": 0.0 },
+        "position":  { "kp": 1.5, "ki": 0.3, "kd": 0.0 },
+        "yaw":       { "kp": 0.8, "ki": 0.1, "kd": 0.2 }
+    }
+}

@@ -66,21 +66,50 @@ Drone::Drone(Vec3 start_position)
 void Drone::set_velocity(const Vec3& v)    { velocity_    = v; }
 void Drone::set_orientation(const Vec3& o) { orientation_ = o; }
 void Drone::set_state(DroneState s)        { state_       = s; }
-void Drone::set_wind(const Vec3& w)        { wind_velocity_ = w; }
+void Drone::set_wind(const Vec3& w) {
+    wind_velocity_ = w;
+    if (physics_) physics_->set_wind(w);
+}
 
 void Drone::adjust_battery(double delta_pct) {
     battery_model_.adjust_soc(delta_pct);
 }
 
-// ── Kinematic update ────────────────────────────────────────────────────────
+// ── Physics mode ──────────────────────────────────────��─────────────────────
+
+void Drone::enable_physics(const physics::VehicleParams& params) {
+    physics_ = std::make_unique<physics::PhysicsModel>(params);
+    phys_state_ = {};
+    phys_state_.position = position_;
+    phys_state_.velocity = velocity_;
+}
+
+// ── Update ──────────────────────────────────────────────────────────────────
 
 void Drone::update(double dt) {
-    // Integrate position from velocity + wind displacement.
-    position_ += velocity_ * dt;
-    position_ += wind_velocity_ * dt;
+    if (physics_) {
+        // 6-DOF rigid body mode: velocity_ is treated as a command target.
+        physics_->set_commanded_velocity(velocity_);
+        physics_->set_ground_elevation(ground_elevation_);
+        physics_->step(phys_state_, dt);
 
-    // Compute thrust fraction: speed relative to max horizontal speed,
-    // with vertical component adding extra load.
+        // Sync back to Drone state
+        position_    = phys_state_.position;
+        velocity_    = phys_state_.velocity;
+        orientation_ = phys_state_.attitude;
+    } else {
+        // Kinematic mode: direct velocity integration.
+        position_ += velocity_ * dt;
+        position_ += wind_velocity_ * dt;
+
+        // Ground contact in kinematic mode
+        if (position_.z < ground_elevation_) {
+            position_.z = ground_elevation_;
+            if (velocity_.z < 0.0) velocity_.z = 0.0;
+        }
+    }
+
+    // Battery drain (same in both modes)
     const double speed = velocity_.magnitude();
     const double max_speed = config::kMaxHorizontalSpeedMs;
     const double vertical  = std::abs(velocity_.z);

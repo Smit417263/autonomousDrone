@@ -1,0 +1,11 @@
+{
+  "waypoints": [
+    {"x": 200, "y": 200, "z": 10, "loiter": 0, "label": "Far"}
+  ],
+  "seed": 42,
+  "max_time": 120.0,
+  "pass_criteria": {
+    "mission_complete": true,
+    "max_time": 3.0
+  }
+}

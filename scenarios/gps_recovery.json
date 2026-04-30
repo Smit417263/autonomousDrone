@@ -1,0 +1,26 @@
+{
+    "name": "GPS Recovery Test",
+    "description": "Verifies the drone maintains altitude during GPS dropout and completes the mission after recovery",
+    "seed": 42,
+    "max_time": 120.0,
+    "waypoints": [
+        {"x": 30, "y": 0, "z": 10, "loiter": 0, "label": "WP1"},
+        {"x": 30, "y": 30, "z": 10, "loiter": 0, "label": "WP2"}
+    ],
+    "events": [
+        {"time": 5.0, "action": "log", "params": {"message": "GPS dropout in 1 second..."}},
+        {"time": 6.0, "action": "failure", "params": {"type": "gps_dropout", "duration": 4.0, "severity": 1.0}},
+        {"time": 6.0, "action": "assert", "params": {"condition": "altitude_above", "value": 5.0}},
+        {"time": 12.0, "action": "log", "params": {"message": "GPS should be recovered by now"}}
+    ],
+    "assertions": [
+        {"at": "time", "time": 8.0, "condition": "altitude_above", "value": 3.0},
+        {"at": "end", "condition": "mission_complete"},
+        {"at": "end", "condition": "battery_above", "value": 80.0}
+    ],
+    "pass_criteria": {
+        "mission_complete": true,
+        "min_waypoints_reached": 2,
+        "max_time": 90.0
+    }
+}

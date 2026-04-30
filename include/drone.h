@@ -8,33 +8,14 @@
 /// keeping the design composable and easy to test.
 
 #include "battery_model.h"
+#include "physics_model.h"
+#include "vec3.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace drone {
-
-// ─── Lightweight 3-D vector ─────────────────────────────────────────────────
-/// A minimal 3-component vector used for positions, velocities, and angular
-/// quantities.  For a production codebase you would likely pull in Eigen or
-/// a similar linear-algebra library.
-struct Vec3 {
-    double x = 0.0;
-    double y = 0.0;
-    double z = 0.0;
-
-    Vec3 operator+(const Vec3& rhs) const;
-    Vec3 operator-(const Vec3& rhs) const;
-    Vec3 operator*(double scalar) const;
-    Vec3& operator+=(const Vec3& rhs);
-    Vec3& operator-=(const Vec3& rhs);
-
-    /// Euclidean magnitude.
-    [[nodiscard]] double magnitude() const;
-
-    /// Return a unit vector in the same direction (zero-safe).
-    [[nodiscard]] Vec3 normalised() const;
-};
 
 // ─── Drone state enumeration ────────────────────────────────────────────────
 enum class DroneState : uint8_t {
@@ -88,6 +69,20 @@ public:
     /// Disarm the drone (only allowed when landed).
     void disarm();
 
+    // ── Physics mode ────────────────────────────────────────────────────
+    /// Enable 6-DOF rigid body physics (replaces kinematic integration).
+    void enable_physics(const physics::VehicleParams& params = {});
+
+    /// Whether physics mode is active.
+    [[nodiscard]] bool physics_enabled() const { return physics_ != nullptr; }
+
+    /// Access the physics model (only valid if physics_enabled()).
+    [[nodiscard]] const physics::PhysicsModel* physics_model() const { return physics_.get(); }
+
+    /// Set ground elevation at current position (from terrain heightmap).
+    void set_ground_elevation(double z) { ground_elevation_ = z; }
+    [[nodiscard]] double ground_elevation() const { return ground_elevation_; }
+
 private:
     Vec3       position_;
     Vec3       velocity_;
@@ -95,6 +90,9 @@ private:
     Vec3       wind_velocity_;  ///< Current wind effect (set externally).
     battery::BatteryModel battery_model_;  ///< Realistic non-linear battery.
     DroneState state_;
+    double     ground_elevation_ = 0.0;  ///< Terrain height at current XY.
+    std::unique_ptr<physics::PhysicsModel> physics_;
+    physics::RigidBodyState phys_state_;   ///< 6-DOF state (used when physics_ != null).
 };
 
 } // namespace drone
