@@ -133,8 +133,9 @@ bool Drone::arm() {
 }
 
 void Drone::disarm() {
-    // Only allow disarming when on the ground (velocity ≈ 0, altitude ≈ 0).
-    if (std::abs(position_.z) < 0.5 && velocity_.magnitude() < 0.1) {
+    // Only allow disarming when on the ground (AGL ≈ 0, velocity ≈ 0).
+    double agl = position_.z - ground_elevation_;
+    if (agl < 0.5 && velocity_.magnitude() < 0.1) {
         state_ = DroneState::kDisarmed;
         velocity_ = {0, 0, 0};
     }

@@ -120,7 +120,7 @@ void FlightController::takeoff(double target_altitude_m) {
 
 void FlightController::land() {
     target_ = drone_.position();
-    target_.z = 0.0;   // Ground level.
+    target_.z = drone_.ground_elevation();   // Ground level (terrain-aware).
     has_target_ = true;
     drone_.set_state(drone::DroneState::kLanding);
     altitude_pid_.reset();
@@ -216,7 +216,7 @@ void FlightController::update(double dt) {
         drone_.set_state(drone::DroneState::kHovering);
     }
     if (drone_.state() == drone::DroneState::kLanding &&
-        drone_.position().z < 0.3) {
+        (drone_.position().z - drone_.ground_elevation()) < 0.3) {
         drone_.set_velocity({0, 0, 0});
         drone_.disarm();
     }

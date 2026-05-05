@@ -72,7 +72,7 @@ private:
     int u_mvp_   = -1;
     int u_color_ = -1;
 
-    CameraMode camera_mode_ = CameraMode::kFirstPerson;
+    CameraMode camera_mode_ = CameraMode::kThirdPerson;
 
     /// Smoothed look direction (avoids jitter).
     float look_x_ = 1.f, look_y_ = 0.f;

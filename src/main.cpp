@@ -233,9 +233,24 @@ static void run_simulation(SharedState& state) {
                         tp.amplitude, tp.seed);
         }
 
-        // ── Simulation loop ─────────────────────────────────────────────────
+        // ── Simulation loop (wall-clock paced) ──────────────────────────────
+        auto wall_start = std::chrono::steady_clock::now();
+
         while (sim_time < max_time && state.keep_running.load()
                && state.sim_started.load()) {
+
+            // Pace simulation to real time: sleep if sim is ahead of wall clock
+            {
+                auto now = std::chrono::steady_clock::now();
+                double wall_elapsed = std::chrono::duration<double>(
+                    now - wall_start).count();
+                double ahead = sim_time - wall_elapsed;
+                if (ahead > 0.001) {
+                    std::this_thread::sleep_for(
+                        std::chrono::microseconds(
+                            static_cast<long long>(ahead * 1e6)));
+                }
+            }
 
             auto wind_sample = wind_sim.sample(dt);
 
